@@ -691,7 +691,13 @@ export class KernelBridge {
       .catch(() => {});
   }
 
-  /** Start the kernel (spawns fs/fetcher workers + VFS, then posts `ready`). */
+  /**
+   * Start the kernel (spawns fs/fetcher workers + VFS, then posts `ready`).
+   *
+   * `extra.deferRestoreRoots` (BootOptions.deferRestoreRoots) names project roots whose
+   * persisted files stay on OPFS at boot; hydrate one with a `vv-restore-roots`
+   * request once the project is actually opened.
+   */
   boot(
     compress = true,
     netRelay?: string,
@@ -701,6 +707,7 @@ export class KernelBridge {
       depCacheManifest?: string;
       localhostSubdomains?: "vm" | "host";
       mirrorLane?: boolean;
+      deferRestoreRoots?: readonly string[];
     } = {},
   ) {
     this.worker.postMessage({
@@ -712,6 +719,7 @@ export class KernelBridge {
       depCacheManifest: extra.depCacheManifest,
       localhostSubdomains: extra.localhostSubdomains,
       mirrorLane: extra.mirrorLane || undefined,
+      deferRestoreRoots: extra.deferRestoreRoots?.length ? [...extra.deferRestoreRoots] : undefined,
     });
   }
 

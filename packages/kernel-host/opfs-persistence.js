@@ -137,6 +137,12 @@ export async function createOpfsPersistence({
   // the read-modify-write.
   const owned = new Map(); // path -> "w" (write/create) | "d" (delete)
   const MANIFEST_LOCK = "vv-vfs-manifest";
+  // Manifest entries NOT replayed into the VFS yet: the subtrees an embedder
+  // deferred at boot (see restore's `isDeferred`). They stay in `meta`, so the
+  // index merge below keeps writing them and a later hydrate() finds them.
+  const deferred = new Map(); // path -> entry
+  // Paths this kernel has replayed into the VFS (boot restore + hydrate).
+  const materialized = new Set();
 
   const parts = (p) => p.split("/").filter(Boolean);
 
@@ -676,61 +682,23 @@ export async function createOpfsPersistence({
     return { files: writtenFiles - files0, bytes: writtenBytes - bytes0, cachePending: pendingLow.size };
   }
 
-  // ---- boot restore --------------------------------------------------------
-  // Replay the manifest into the VFS. Returns the number of entries restored (0
-  // = nothing persisted yet). Runs BEFORE the FS worker serves any syscall, and
-  // calls the VFS directly (via `access`), so it never re-enters the queue.
-  async function restore(onProgress) {
-    // Read under the manifest lock, so a tab booting while another rewrites the index
-    // waits for the write instead of racing it. Without the lock a read can land between
-    // the copy fallback's truncate and write, and the sync access handle held while
-    // reading can make the other tab's move() and its fallback both fail.
-    // readManifest still retries, for engines with no Web Locks.
-    const index = await withManifestLock(readManifest);
-    if (!index.ok) {
-      console.warn("[opfs] the VFS index is unreadable; starting with an empty workspace");
-      return 0;
-    }
-    if (!index.entries || index.entries.size === 0) return 0; // first run on this origin
-    const arr = [...index.entries.entries()];
-
-    // Drop anything `shouldPersist` now rejects. Older builds mirrored
-    // node_modules file-by-file; replaying it here is the dominant cold-reopen
-    // cost, and it's sourced from the dependency-cache snapshot now. Seeding
-    // `meta` with kept paths only also drops the stale entries from the manifest
-    // on the next drain (writeManifest serializes `meta`).
-    const keep = [];
-    const drop = [];
-    for (const e of arr) (shouldPersist(e[0]) ? keep : drop).push(e);
-    for (const [path, m] of keep) meta.set(path, m);
-    // Those paths are not persisted any more, so their index entries are dead weight
-    // everywhere — record the deletion so the merge below drops them from the shared
-    // index instead of leaving every other tab to rediscover them.
-    for (const [path] of drop) owned.set(path, "d");
-
-    // Best-effort: reclaim OPFS space from legacy node_modules blobs that are no
-    // longer referenced. Delete each distinct top-level node_modules subtree
-    // once, OFF the boot path (non-blocking) so it never delays serving syscalls.
-    const pruneRoots = new Set();
-    for (const [path] of drop) {
-      const i = path.indexOf("/node_modules");
-      if (i >= 0) pruneRoots.add(path.slice(0, i + "/node_modules".length));
-    }
-    if (pruneRoots.size) {
-      void (async () => {
-        for (const r of pruneRoots) await removePath(r);
-        try {
-          await writeManifest();
-        } catch {
-          manifestDirty = true; // a later drain will rewrite the manifest
-        }
-      })();
-    }
-
+  // ---- restore: boot skeleton + on-demand hydrate --------------------------
+  // The manifest is this origin's durable index of EVERY path (every project, every
+  // package-manager cache). Replaying all of it at boot made every tab pay for every
+  // project, including the ones it never opens. So the replay is split in two:
+  //
+  //   * restore() materializes what this tab needs regardless, and leaves the
+  //     subtrees the embedder deferred in `deferred` — still indexed in `meta`, so
+  //     writes, deletes and the cross-tab index merge keep working for them;
+  //   * hydrate() materializes one of those subtrees when its project is opened.
+  //
+  // Both share materialize(): the replay order and the per-entry error handling are
+  // the easy things to let drift apart.
+  async function materialize(entries, onProgress) {
     // Recreate in a safe order: dirs (shallow → deep), then files, then symlinks
     // (a symlink's target may live anywhere in the tree).
     const order = { dir: 0, file: 1, symlink: 2 };
-    const sorted = [...keep].sort((a, b) => {
+    const sorted = [...entries].sort((a, b) => {
       const ka = order[a[1].k] ?? 1;
       const kb = order[b[1].k] ?? 1;
       if (ka !== kb) return ka - kb;
@@ -745,7 +713,7 @@ export async function createOpfsPersistence({
     // many `createSyncAccessHandle`s at once runs into OPFS's exclusive-lock /
     // handle-count limits and some acquisitions never settle, wedging boot. The
     // durable speed-up for a big node_modules is the lockfile-keyed dependency
-    // cache (restore a single snapshot), not parallelizing this per-file loop.
+    // cache (dep-cache.js), not parallelizing this per-file loop.
     for (const [path, m] of sorted) {
       try {
         if (m.k === "dir") {
@@ -773,6 +741,7 @@ export async function createOpfsPersistence({
           }
         }
         n++;
+        materialized.add(path);
         // Report roughly every 5% (min every 200 entries) so a big node_modules
         // restore shows a moving count instead of a long silent stall.
         if (typeof onProgress === "function" && n % Math.max(200, Math.ceil(total / 20)) === 0)
@@ -785,5 +754,112 @@ export async function createOpfsPersistence({
     return n;
   }
 
-  return { onWrite, onDelete, onRename, flush, restore };
+  // Replay the manifest into the VFS. Returns { restored, deferred } (0/0 when
+  // nothing was persisted yet). Runs BEFORE the FS worker serves any syscall and
+  // calls the VFS directly (via `access`), so it never re-enters the queue.
+  // `options.isDeferred(path, entry)` names the entries to leave on OPFS at boot: a
+  // deferred project subtree takes every entry.
+  async function restore(onProgress, options = {}) {
+    const isDeferred =
+      typeof options.isDeferred === "function" ? options.isDeferred : () => false;
+    // Read under the manifest lock, so a tab booting while another rewrites the index
+    // waits for the write instead of racing it. Without the lock a read can land between
+    // the copy fallback's truncate and write, and the sync access handle held while
+    // reading can make the other tab's move() and its fallback both fail.
+    // readManifest still retries, for engines with no Web Locks.
+    const index = await withManifestLock(readManifest);
+    if (!index.ok) {
+      console.warn("[opfs] the VFS index is unreadable; starting with an empty workspace");
+      return { restored: 0, deferred: 0 };
+    }
+    if (!index.entries || index.entries.size === 0) {
+      return { restored: 0, deferred: 0 }; // first run on this origin
+    }
+    const arr = [...index.entries.entries()];
+
+    // Drop anything `shouldPersist` now rejects. Older builds mirrored
+    // node_modules file-by-file; replaying it here is the dominant cold-reopen
+    // cost, and it's sourced from the dependency-cache snapshot now. Seeding
+    // `meta` with kept paths only also drops the stale entries from the manifest
+    // on the next drain (writeManifest serializes `meta`).
+    const keep = [];
+    const drop = [];
+    const later = [];
+    for (const e of arr) {
+      if (!shouldPersist(e[0])) drop.push(e);
+      else if (isDeferred(e[0])) later.push(e);
+      else keep.push(e);
+    }
+    for (const [path, m] of keep) meta.set(path, m);
+    // Deferred paths stay in the index this tab merges into — that is what lets a
+    // later hydrate() find them, and what stops a write elsewhere from dropping them.
+    for (const [path, m] of later) {
+      meta.set(path, m);
+      deferred.set(path, m);
+    }
+    // Those paths are not persisted any more, so their index entries are dead weight
+    // everywhere — record the deletion so the merge below drops them from the shared
+    // index instead of leaving every other tab to rediscover them.
+    for (const [path] of drop) owned.set(path, "d");
+
+    // Best-effort: reclaim OPFS space from legacy node_modules blobs that are no
+    // longer referenced. Delete each distinct top-level node_modules subtree
+    // once, OFF the boot path (non-blocking) so it never delays serving syscalls.
+    const pruneRoots = new Set();
+    for (const [path] of drop) {
+      const i = path.indexOf("/node_modules");
+      if (i >= 0) pruneRoots.add(path.slice(0, i + "/node_modules".length));
+    }
+    if (pruneRoots.size) {
+      void (async () => {
+        for (const r of pruneRoots) await removePath(r);
+        try {
+          await writeManifest();
+        } catch {
+          manifestDirty = true; // a later drain will rewrite the manifest
+        }
+      })();
+    }
+
+    const restored = await materialize(keep, onProgress);
+    return { restored, deferred: later.length };
+  }
+
+  // Materialize the deferred entries under `roots` — a project root the user just
+  // opened — and forget them from the deferred set. Idempotent: a second call for
+  // the same root returns 0, because materialized paths are no longer deferred.
+  async function hydrate(roots, onProgress) {
+    const list = (Array.isArray(roots) ? roots : [])
+      .map((r) => String(r || "").replace(/\/+$/, ""))
+      .filter(Boolean);
+    if (!list.length) return 0;
+    const within = (p) => list.some((r) => p === r || p.startsWith(r + "/"));
+    // The deferred set is the manifest as this kernel read it at boot, and a project
+    // another tab created since then is only in the manifest on disk. Merge in the
+    // entries under the requested roots that this kernel has never seen, so opening
+    // a fresh cross-tab project does not need a reload first. Local changes that are
+    // still queued are skipped: re-reading the index must not resurrect a path this
+    // tab has already deleted or is in the middle of rewriting.
+    const index = await readManifest();
+    if (index.ok && index.entries) {
+      for (const [path, m] of index.entries) {
+        if (!within(path) || meta.has(path) || materialized.has(path)) continue;
+        if (owned.has(path) || pending.has(path) || pendingLow.has(path)) continue;
+        if (!shouldPersist(path)) continue;
+        meta.set(path, m);
+        deferred.set(path, m);
+      }
+    }
+    const selected = [];
+    for (const [path, m] of deferred) if (within(path)) selected.push([path, m]);
+    if (!selected.length) return 0;
+    const n = await materialize(selected, onProgress);
+    // "Attempted" is what matters: an entry whose OPFS blob is gone (another tab
+    // deleted the project after this one booted) cannot be materialized, and a retry
+    // on the next open would re-read the same missing blob.
+    for (const [path] of selected) deferred.delete(path);
+    return n;
+  }
+
+  return { onWrite, onDelete, onRename, flush, restore, hydrate };
 }
