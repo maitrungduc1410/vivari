@@ -207,6 +207,7 @@ export class Vivari {
         localhostSubdomains: options.localhostSubdomains,
         mirrorLane: options.mirrorLane,
         deferRestoreRoots: options.deferRestoreRoots,
+        deferCacheFiles: options.deferCacheFiles,
         // Resolved here, against the page: the kernel worker's own base is its script URL.
         depCacheManifest: options.depCacheManifest
           ? new URL(options.depCacheManifest, globalThis.location?.href).href

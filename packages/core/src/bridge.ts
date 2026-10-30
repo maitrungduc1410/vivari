@@ -696,7 +696,10 @@ export class KernelBridge {
    *
    * `extra.deferRestoreRoots` (BootOptions.deferRestoreRoots) names project roots whose
    * persisted files stay on OPFS at boot; hydrate one with a `vv-restore-roots`
-   * request once the project is actually opened.
+   * request once the project is actually opened. `deferCacheFiles`
+   * (BootOptions.deferCacheFiles) leaves package-manager cache bodies there too: the
+   * FS worker replays one the first time a syscall reads it, so no explicit hydrate
+   * call is needed for them.
    */
   boot(
     compress = true,
@@ -708,6 +711,7 @@ export class KernelBridge {
       localhostSubdomains?: "vm" | "host";
       mirrorLane?: boolean;
       deferRestoreRoots?: readonly string[];
+      deferCacheFiles?: boolean;
     } = {},
   ) {
     this.worker.postMessage({
@@ -720,6 +724,7 @@ export class KernelBridge {
       localhostSubdomains: extra.localhostSubdomains,
       mirrorLane: extra.mirrorLane || undefined,
       deferRestoreRoots: extra.deferRestoreRoots?.length ? [...extra.deferRestoreRoots] : undefined,
+      deferCacheFiles: extra.deferCacheFiles || undefined,
     });
   }
 
