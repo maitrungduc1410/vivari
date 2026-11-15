@@ -168,6 +168,17 @@ const SPIKES = [
   // real EACCES once access(X_OK) enforced a genuine execute bit. Same in-memory
   // OPFS, no kernel, no Wasm.
   { name: "opfs-mode", file: "spike-opfs-mode.mjs", net: false, timeout: 60000 },
+  // The mirror lane (journal in its own worker) must never lose a write that the VFS
+  // acknowledged. Its failure modes are all invisible in a browser until a reload
+  // loses work: a batch whose delete lands after its write, an un-awaited write lost at
+  // the watermark, a write swallowed by an in-flight flush, a torn journal tail that
+  // refuses to boot, replay rolling back a newer direct write, one bad body wedging the
+  // lane, a stale journal replayed by a non-lane boot, and a client promise never
+  // settled on a worker fault. Besides the lane/client invariants it drives the SHIPPED
+  // createOpfsPersistence: the manifest is a lane-flush barrier, a failed or hung lane is
+  // contained and re-queued in order, and replay reads the index under the manifest lock.
+  // Same in-memory OPFS as the spikes above — no kernel, no Wasm.
+  { name: "opfs-mirror-lane", file: "spike-opfs-mirror-lane.mjs", net: false, timeout: 60000 },
   // The gates above read `public/vendor`, which is gitignored build output: it
   // survives between commands on a developer's machine and has never existed on
   // a fresh checkout. Three regressions came from that asymmetry, `predev` not
