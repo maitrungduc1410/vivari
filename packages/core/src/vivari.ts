@@ -205,6 +205,7 @@ export class Vivari {
       bridge.boot(options.compress ?? true, options.netRelay, options.depCache ?? true, {
         commands: options.commands,
         localhostSubdomains: options.localhostSubdomains,
+        mirrorLane: options.mirrorLane,
         // Resolved here, against the page: the kernel worker's own base is its script URL.
         depCacheManifest: options.depCacheManifest
           ? new URL(options.depCacheManifest, globalThis.location?.href).href

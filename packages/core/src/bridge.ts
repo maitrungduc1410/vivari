@@ -696,7 +696,12 @@ export class KernelBridge {
     compress = true,
     netRelay?: string,
     depCache = true,
-    extra: { commands?: Record<string, unknown>; depCacheManifest?: string; localhostSubdomains?: "vm" | "host" } = {},
+    extra: {
+      commands?: Record<string, unknown>;
+      depCacheManifest?: string;
+      localhostSubdomains?: "vm" | "host";
+      mirrorLane?: boolean;
+    } = {},
   ) {
     this.worker.postMessage({
       type: "init",
@@ -706,6 +711,7 @@ export class KernelBridge {
       commands: extra.commands,
       depCacheManifest: extra.depCacheManifest,
       localhostSubdomains: extra.localhostSubdomains,
+      mirrorLane: extra.mirrorLane || undefined,
     });
   }
 
