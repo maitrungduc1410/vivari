@@ -3,6 +3,14 @@
 From 1.1.0 on, entries are generated from [changesets](https://github.com/changesets/changesets).
 `@vivari/core` and `@vivari/react` are released together under the same version.
 
+## 1.3.6
+
+### Patch Changes
+
+- [#54](https://github.com/maitrungduc1410/vivari/pull/54) [`02e7b47`](https://github.com/maitrungduc1410/vivari/commit/02e7b4732654f6ab5a17314da713543b10a96ee6) Thanks [@atinux](https://github.com/atinux)! - An `http.Server` knows its connections, so `server.close()` closes the idle keep-alive ones and `closeIdleConnections()` and `closeAllConnections()` close what they say, as in Node. The list behind them was always empty, so `server.close()` waited for every keep-alive or streaming connection to end by itself: with a browser connected, `nuxt dev`'s `r` (hard restart, `@nuxt/cli` 4.1) hung at "Restarting Nuxt in a new process..." and `q` waited out its 15 s budget. A connection that has not sent a request yet counts as active, as in Node, so `server.close()` leaves it open.
+
+- [`8aa959d`](https://github.com/maitrungduc1410/vivari/commit/8aa959d0ce9cf3c967f1ebdf4e128a59313403ce) Thanks [@maitrungduc1410](https://github.com/maitrungduc1410)! - A reload keeps a file's permission bits. Restoring the VFS from OPFS recreated each entry with the create-time default mode, so a script made executable with `chmod +x` came back as `0o644` and `access(X_OK)` then failed on it. The restore now reapplies the mode the mirror recorded.
+
 ## 1.3.5
 
 ### Patch Changes
