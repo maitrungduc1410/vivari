@@ -80,8 +80,11 @@ quota (shared with Cache API). Design — **write-behind mirror**, not a backing
 - System/volatile dirs are skipped (`/bin` coreutils re-install each boot, `/tmp`,`/proc`,
   `/dev`). `?reset` (host.js) wipes `vv-vfs` before boot. Demo: `GET /api/persist` bumps a
   counter in `/data/visits.json` that keeps climbing across reloads.
-**Deferred:** exact `mode` restore (needs a VFS `chmod`; today files get the default mode on
-restore — fine for our spawn/PATH resolution which doesn't gate on the exec bit); quota-pressure
+**Deferred:** ~~exact `mode` restore~~ (**DONE** — the VFS gained `set_mode` when `chmod`/`utimes`
+landed, and `buildAccess` now exposes the `chmod` the replay calls, so a restored file keeps the
+mode the manifest recorded. This stopped being cosmetic once `access(X_OK)` began enforcing a real
+execute bit: a reload was demoting a `chmod +x` file to `0o644`, and the next `access(f, X_OK)`
+threw `EACCES`. Guarded by `scripts/spike-opfs-mode.mjs`); quota-pressure
 eviction UX (`navigator.storage.persist()` opt-in); a true OPFS-backed store (contents on disk,
 only metadata in RAM) to cap memory for very large trees.
 

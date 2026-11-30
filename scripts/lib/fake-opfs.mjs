@@ -114,9 +114,19 @@ export function fakeVfs() {
     entries,
     read: (path) => entries.get(path),
     walk: (path) => [...entries.keys()].filter((key) => key === path || key.startsWith(path + "/")),
-    mkdirp: (path) => entries.set(path, { kind: "dir", mode: 0o755 }),
+    // mkdir(2) on an existing directory is EEXIST, not a mode change — the real VFS
+    // recursive mkdir throws and the facade swallows it, so an existing entry keeps
+    // whatever mode it has. Clobbering here would quietly reset a restored dir mode
+    // every time restore() re-mkdirp'd a parent, which is not what the kernel does.
+    mkdirp: (path) => {
+      if (!entries.has(path)) entries.set(path, { kind: "dir", mode: 0o755 });
+    },
     writeFile: (path, bytes) => entries.set(path, { kind: "file", mode: 0o644, bytes }),
     symlink: (target, path) => entries.set(path, { kind: "symlink", mode: 0o777, target }),
+    chmod: (path, mode) => {
+      const e = entries.get(path);
+      if (e) e.mode = mode;
+    },
   };
 }
 

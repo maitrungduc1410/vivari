@@ -493,6 +493,19 @@ export async function createOpfsPersistence({
           if (slash > 0) access.mkdirp(path.slice(0, slash));
           access.symlink(m.t, path);
         }
+        // Re-apply the recorded mode. The replay above recreates bytes, dirs and
+        // links, but each comes back with the create-time default (write_file
+        // 0o644, mkdir 0o755). A file the user chmodded +x therefore lost the bit
+        // on reload, and since access(X_OK) enforces it the restored script failed
+        // to run. The manifest has carried the mode all along; nothing read it.
+        // Symlinks are skipped: chmod(2) on a link is a no-op.
+        if (m.k !== "symlink" && typeof access.chmod === "function") {
+          try {
+            access.chmod(path, m.m);
+          } catch {
+            /* a VFS build without set_mode, or the path vanished — keep restoring */
+          }
+        }
         n++;
         // Report roughly every 5% (min every 200 entries) so a big node_modules
         // restore shows a moving count instead of a long silent stall.
