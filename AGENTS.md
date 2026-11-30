@@ -4641,48 +4641,27 @@ touching it:
 demands identical transcripts, message included. It carries one pinned divergence:
 `fsync` on a bad fd, which we deliberately do not catch (see below).
 
-### `chmod`/`chown`/`utimes` can't persist — and `access(f, X_OK)` now says so
-The VFS keeps a per-inode `mode` (`packages/vfs/src/lib.rs`) but only ever assigns
-it at **creation** — `open()` honours its `mode` argument on the `O_CREAT` branch,
-`write_file`/`mkdir` hardcode `0o644`/`0o755` — and it models neither uid/gid nor
-atime/ctime at all. There is no `OP_CHMOD`/`OP_CHOWN`/`OP_UTIMES` in
-`protocol/syscall.js`, so none of these ops can change anything. Three rules follow:
-- **They report success on purpose.** `ENOSYS` here breaks `npm install` outright:
-  npm's `bin-links` does an unconditional `chmod(file, mode)` per installed bin and
-  propagates the rejection, and node-tar errors an extracted entry when `futimes`
-  *and* `utimes` both fail — i.e. on every tarball npm/yarn/pnpm unpacks. It is also
-  not clearly the dishonest answer: this is a filesystem with no mutable permission
-  model, exactly the case where real implementations accept the call and move on
-  (Node on Windows, any FAT mount). Nothing fabricates a value on the way back —
-  `stat` keeps reporting what the VFS actually holds, so chmod-then-stat is
-  self-consistent, just unchanged. `fsync`/`fdatasync` are a different case and
-  genuinely truthful: the VFS *is* the storage (Wasm linear memory), so there is no
-  write-back buffer between a returned write and it.
-- **They do throw `ENOENT` when the target doesn't exist.** That part was a real
-  lie and costs one stat. `statFor` relabels the error with the caller's syscall
-  name, so you get `ENOENT: chmod '/nope'`, not `ENOENT: stat '/nope'`. The **fd**
-  variants (`fchmod`/`fchown`/`futimes`) deliberately skip the equivalent `EBADF`
-  check — node-tar calls all three on every extracted file, each check would be
-  another sync round-trip on npm's per-file hot path, and the write that just went
-  through that fd already proves it is live. That is the one residual dishonesty
-  here, and it is knowing.
-- **`access()` enforces `X_OK`,** and the coupling to the above is the trap.
-  Everything runs as uid 0 and POSIX lets root bypass the read/write checks, so
-  `R_OK`/`W_OK` passing for anything that exists is the correct answer rather than a
-  shortcut; `X_OK` is the one root does **not** get free. So
-  `chmod(f, 0o755)` followed by `access(f, X_OK)` now **throws** where it used to
-  falsely pass. That is the intended direction — it surfaces the missing `OP_CHMOD`
-  at the point of use instead of hiding it, and it agrees with `stat`, which has
-  always reported those files as non-executable (`isexe`, which npm's `which` uses,
-  reads `stat.mode` and already answered "no"). The way to get an executable file
-  today is to pass the mode at creation: `writeFileSync(p, s, { mode: 0o755 })` goes
-  through `open(O_CREAT, mode)`, which the VFS *does* honour. If a bundled tool
-  trips on it, the revert is the single `if` block in `access`.
-
-Making these real is a Rust-side change — `OP_CHMOD`/`OP_UTIMES` in
-`protocol/syscall.js` plus `set_mode`/`set_mtime` on `VirtualFileSystem`, then
-`fs-client.js`/`fs-server.js` and the binding — and it retires the `access` caveat
-with it. Tracked in `roadmap.md`.
+### `chmod` and `utimes` are real, `chown` is not, and a reload keeps the mode
+The VFS keeps a per-inode `mode` and times, and `OP_CHMOD`/`OP_UTIMES`
+(`protocol/syscall.js`) reach them through `set_mode`/`set_times`. They used to be
+accepted and dropped, which cost real behaviour once `access()` enforced `X_OK`:
+`chmod(f, 0o755)` said yes and the next `access(f, X_OK)` said no. Rules that still hold:
+- **`chown`/`lchown`/`fchown` stay no-ops.** There is no uid/gid model at all, and
+  filesystems in that position accept the call (Node on Windows, FAT). They still
+  throw `ENOENT` for a missing path, labelled with the caller's syscall name.
+- **A VFS build without the ops is accepted, not `ENOSYS`** (`acceptIfUnsupported`).
+  npm's `bin-links` chmods every bin and node-tar fails an entry when `futimes` and
+  `utimes` both fail, so `ENOSYS` would break every install.
+- **The fd variants skip the `EBADF` check.** node-tar calls `fchmod`/`futimes`/`fchown`
+  on every extracted file, and the write that just went through the fd proves it is live.
+- **`access()` enforces `X_OK` and nothing else.** Everything runs as uid 0, which POSIX
+  lets bypass the read/write checks, so `R_OK`/`W_OK` pass for anything that exists.
+- **The OPFS restore reapplies the mode the manifest recorded.** Recreating an entry
+  through `writeFile`/`mkdir` gives the create-time default (`0o644`/`0o755`), so a
+  `chmod +x` script came back non-executable after a reload until the replay learned to
+  call `access.chmod` (`buildAccess` in both fs workers). Symlinks are skipped:
+  `chmod(2)` on a link changes the target. Times are **not** in the manifest, so a
+  restored file's mtime is the restore time. Gate: `scripts/spike-opfs-mode.mjs`.
 
 ### A handle's close callback belongs to the loop's CLOSE PHASE, never to nextTick
 `handle.close(cb)` in `bindings/net.js` schedules `cb` through `loop.queueClose`,

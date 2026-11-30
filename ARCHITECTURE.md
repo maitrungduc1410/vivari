@@ -1465,6 +1465,11 @@ by `scripts/spike-toolchain.mjs`:
   `kOn*` contract for both requests and responses. The pure-JS parser remains as an
   automatic fallback (main-thread sync-compile cap, or `VV_HTTP_PARSER=js`); when
   the Wasm backend is live it advertises `process.versions.llhttp`.
+  Both backends also keep the server's `ConnectionsList`: a request parser joins it in
+  `initialize` and leaves in `remove()`, and counts as idle only between messages. A
+  socket that has sent nothing yet counts as active, as in Node, so
+  `closeIdleConnections()` and `server.close()` leave it alone. `expired()` stays
+  empty: header and request timeouts are not enforced.
 - **In-VM databases as Wasm** (the `sqlite` and `pglite` Showcase templates): the
   same "Wasm binary in `node_modules`, loaded over the VFS" path lets real SQL
   engines run guest-side with **no native addon and no external server**. sql.js

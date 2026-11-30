@@ -12071,3 +12071,18 @@ Each fix has an offline gate that fails without it (`spike-terminal-tty`, `spike
 and the `IPCJSON` case in `verify-node`). Checked in review by reverting each fix and
 re-running its gate. The author tested in the Nuxt playground on Chromium and the iOS 26.5
 Simulator; the Studio itself was not part of that test.
+
+### An `http.Server` knows its connections (#54)
+
+The parser binding's `ConnectionsList` was inert, so `closeIdleConnections()` and
+`closeAllConnections()` reached nothing and `server.close()` waited for every keep-alive or
+streaming connection to end by itself. With a browser connected, `nuxt dev`'s `r` hung at
+"Restarting Nuxt in a new process..." and `q` waited out its 15 s budget. Both parser
+backends now join the list in `initialize` and leave it in `remove()`, and a connection is
+idle between messages, as in Node.
+
+Follow-up from review: a socket that has not sent a byte yet was counted as idle, so
+`server.close()` closed it, where Node counts it as active (native `Initialize` stamps it for
+`headersTimeout`) and leaves it open. It now starts active. `expired()` is still empty, so
+header and request timeouts are not enforced. Gate: `spike-http-connections.mjs`, against
+what Node prints for the same script, on both backends.

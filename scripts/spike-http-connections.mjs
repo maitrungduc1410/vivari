@@ -72,6 +72,21 @@ const get = (port, path, agent) => new Promise((resolve) => http.get({ port, hos
   console.log("mid-body, reply: " + (/got 10$/.test(reply) ? "got 10" : JSON.stringify(reply.slice(-40))));
   sock.destroy();
   s.close();
+
+  // 4. A connection that has not sent a byte yet is active, not idle: Node stamps it
+  //    when the parser joins the list, so headersTimeout covers it instead.
+  s = await listen((req, res) => res.end("ok"));
+  const fresh = net.connect(s.address().port, "127.0.0.1");
+  await new Promise((r) => fresh.on("connect", r));
+  await new Promise((r) => setTimeout(r, 100));
+  s.closeIdleConnections();
+  await new Promise((r) => setTimeout(r, 200));
+  console.log("no bytes yet, after closeIdleConnections(): " + (fresh.destroyed || fresh.readyState !== "open" ? "closed" : "open"));
+  // Once it has had a response it is idle, so close() can end it.
+  fresh.write("GET / HTTP/1.1\\r\\nHost: x\\r\\n\\r\\n");
+  await new Promise((r) => setTimeout(r, 200));
+  console.log("after one request, close(): " + await closed(s, 1000));
+  fresh.destroy();
   process.exit(0);
 })();
 `;
@@ -83,6 +98,8 @@ const EXPECTED = [
   "streaming, after closeAllConnections(): closed",
   "mid-body, after closeIdleConnections(): open",
   "mid-body, reply: got 10",
+  "no bytes yet, after closeIdleConnections(): open",
+  "after one request, close(): closed",
 ];
 
 const h = await bootSpikeKernel();

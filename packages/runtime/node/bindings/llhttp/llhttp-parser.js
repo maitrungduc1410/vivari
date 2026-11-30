@@ -141,7 +141,11 @@ export function createLlhttpBinding() {
         }
       }
       // Joins the server's ConnectionsList (requests only); remove() leaves it.
+      // A connection that has not sent a byte yet counts as active, not idle, as
+      // in Node (native Initialize stamps last_message_start_ for headersTimeout),
+      // so closeIdleConnections() and server.close() leave a fresh socket alone.
       this._connections = connectionsList;
+      this._inMessage = !!connectionsList;
       connectionsList?.push(this);
       return 0;
     }
