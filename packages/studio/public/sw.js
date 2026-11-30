@@ -684,6 +684,26 @@ function _onIn(ev){
 }
 window.addEventListener('message', _onIn);
 if (navigator.serviceWorker) navigator.serviceWorker.addEventListener('message', _onIn);
+// A preview can frame pages of its own app, such as Nuxt DevTools' panel. Their shims
+// post to THIS window, which does not talk to the kernel, and the kernel's frames come
+// back only to this one. So hand a child's outbound ws/SSE frame up to our host, and
+// send what comes back for that connection to the window that opened it. Remembered
+// per connId rather than looked up in window.frames, which leaves out frames in a
+// shadow root (where DevTools' dock keeps its panel).
+var relayed = {};
+function _relay(ev){
+  var d = ev.data; if (!d || (d.type !== 'vv-ws' && d.type !== 'vv-sse')) return;
+  if (d.dir === 'out' && ev.source && ev.source !== window) {
+    relayed[d.connId] = ev.source;
+    post(d);
+  } else if (d.dir === 'in' && relayed[d.connId]) {
+    var to = relayed[d.connId];
+    if (d.sub === 'close' || d.sub === 'error') delete relayed[d.connId];
+    try { to.postMessage(d, '*'); } catch(e){ delete relayed[d.connId]; }
+  }
+}
+window.addEventListener('message', _relay);
+if (navigator.serviceWorker) navigator.serviceWorker.addEventListener('message', _relay);
 window.addEventListener('pagehide', function(){
   for (var k in conns){ try { conns[k].close(1001, 'unload'); } catch(e){} }
 });
