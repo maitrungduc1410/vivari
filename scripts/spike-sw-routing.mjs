@@ -48,6 +48,8 @@
 //  10. The build-time premise behind gate 1 still holds: the boot workers live
 //      outside the studio's Vite root and `server.fs.allow` reaches above it,
 //      which is exactly why their dev URLs start with `/@fs/`.
+//  14. A frame a preview page navigates to a root path (Nuxt DevTools' panel) is
+//      redirected under that preview instead of loading the embedding page.
 //
 //   run:  node scripts/spike-sw-routing.mjs
 
@@ -395,6 +397,47 @@ console.log("\n13. a page can ask to be claimed");
   for (const fn of ctx.__listeners.message) fn(event);
   ok(claims === 1, "vv-claim calls clients.claim()");
   ok(waited.length === 1, "and holds the worker open until the claim settles");
+}
+
+console.log("\n14. a frame a preview navigates to a root path stays in that preview");
+{
+  // Nuxt DevTools opens its panel as a frame at /__nuxt_devtools__/client/. Left to
+  // the network, the embedding page loaded inside the preview instead.
+  const ctx = loadSw();
+  const event = dispatch(ctx, {
+    url: `${ORIGIN}/__nuxt_devtools__/client/?x=1`,
+    mode: "navigate",
+    referrer: `${ORIGIN}/preview/3000/about`,
+  });
+  ok(event.responded !== undefined, "the navigation is intercepted");
+  const settled = await event.responded;
+  const res = settled?.value;
+  ok(res?.status === 302 && res.headers.get("location") === "/preview/3000/__nuxt_devtools__/client/?x=1",
+    `redirected under the preview (${res?.status} ${res?.headers.get("location")})`);
+  ok(res?.headers.get("cross-origin-embedder-policy") === "require-corp", "the 302 carries COEP, which WebKit needs");
+  ok(ctx.__calls.fetch.length === 0 && !ctx.__proxied, "nothing is fetched or proxied on the way");
+}
+{
+  // A studio served under a scope keeps it: the prefix comes from the referrer.
+  const ctx = loadSw();
+  const event = dispatch(ctx, {
+    url: `${ORIGIN}/__devtools/`,
+    mode: "navigate",
+    referrer: `${ORIGIN}/studio/preview/5173/`,
+  });
+  const res = (await event.responded)?.value;
+  ok(res?.headers.get("location") === "/studio/preview/5173/__devtools/", `the scope is kept (${res?.headers.get("location")})`);
+}
+{
+  for (const [label, referrer] of [
+    ["the studio's own page", `${ORIGIN}/`],
+    ["no referrer", ""],
+    ["a cross-origin referrer", "https://example.com/preview/3000/"],
+  ]) {
+    const ctx = loadSw();
+    const event = dispatch(ctx, { url: `${ORIGIN}/somewhere`, mode: "navigate", referrer });
+    ok(event.responded === undefined, `a navigation from ${label} is still left to the browser`);
+  }
 }
 
 console.log(

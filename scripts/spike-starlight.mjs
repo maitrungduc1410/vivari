@@ -226,7 +226,9 @@ if (bound) {
   // prev/next pager and site-title link as ROOT-ABSOLUTE hrefs. Clicking one is a top-level
   // navigation, and packages/studio/public/sw.js deliberately does NOT proxy a navigation that
   // carries no /preview/<port>/ marker (`if (event.request.mode === "navigate") return;` — it
-  // assumes such a document is the studio's own). So without base every sidebar click would
+  // assumes such a document is the studio's own). It now redirects one whose referrer names a
+  // preview under that preview, but a referrer is not guaranteed (an app's Referrer-Policy can
+  // drop it), and Starlight under the prefix needs the prefix anyway. So without base every sidebar click would
   // leave the preview instead of routing into the VM: the site would load and then break on the
   // first link. Requiring every internal link to sit under base is what pins that down; assets
   // are exempt because they are subresources, which DO get routeByClient (see below).
