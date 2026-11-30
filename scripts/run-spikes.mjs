@@ -149,6 +149,12 @@ const SPIKES = [
   // Web Lock, replaced through a staged copy, and read under the same lock at boot.
   // Same in-memory OPFS as above (scripts/lib/fake-opfs.mjs), no kernel, no Wasm.
   { name: "opfs-multitab", file: "spike-opfs-multitab.mjs", net: false, timeout: 60000 },
+  // A restored tree keeps the permission bits the manifest recorded. Recreating a
+  // file through writeFile gives the create-time default (0o644), so a mode the user
+  // changed was dropped on reload — invisible while nothing read the field, and a
+  // real EACCES once access(X_OK) enforced a genuine execute bit. Same in-memory
+  // OPFS, no kernel, no Wasm.
+  { name: "opfs-mode", file: "spike-opfs-mode.mjs", net: false, timeout: 60000 },
   // The gates above read `public/vendor`, which is gitignored build output: it
   // survives between commands on a developer's machine and has never existed on
   // a fresh checkout. Three regressions came from that asymmetry, `predev` not

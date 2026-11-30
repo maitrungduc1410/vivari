@@ -48,6 +48,7 @@ function buildAccess(v) {
     mkdirp(path) { try { v.mkdir(path, true); } catch { /* exists */ } },
     writeFile(path, bytes) { try { v.write_file(path, bytes); } catch { /* skip */ } },
     symlink(target, path) { try { v.symlink(target, path); } catch { /* exists */ } },
+    chmod(path, mode) { try { v.set_mode(path, mode, false); } catch { /* gone */ } },
   };
 }
 

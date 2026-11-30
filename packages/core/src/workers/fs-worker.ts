@@ -249,6 +249,20 @@ function buildAccess(vfs) {
         /* exists */
       }
     },
+    // Re-apply a mode the OPFS manifest recorded. Recreating a file through
+    // write_file gives it the create-time default (0o644), so a mode the user
+    // changed was dropped on reload — a `chmod +x` script came back
+    // non-executable and the next access(X_OK) threw EACCES while stat() said
+    // 0o644. Nothing read the field, so it went unnoticed until access() began
+    // enforcing a real execute bit. Symlinks are skipped by the caller: chmod(2)
+    // on a link is a no-op, and following it would retarget the change.
+    chmod(path, mode) {
+      try {
+        vfs.set_mode(path, mode, false);
+      } catch {
+        /* gone, or a VFS build without set_mode */
+      }
+    },
   };
 }
 
