@@ -12106,3 +12106,39 @@ it does not own.
 Gate: `scripts/spike-sw-nested-tunnel.mjs` — the real `WS_SHIM` in three fake windows (host,
 app preview, panel kept out of `frames`). Checked in the Nuxt playground in headless Chromium:
 the panel shows its overview.
+### A preview's root-path navigations stay in the preview: the Nuxt DevTools panel
+
+The preview SW routes a root-path *subresource* into the VM by the preview that asked
+(`routeByClient`), but let every *navigation* without a `/preview/<port>/` marker go to the
+network, on the reasoning that such a document is the studio's own. Nuxt DevTools opens its
+panel as a frame at `/__nuxt_devtools__/client/`, so the panel loaded the embedding page
+instead: in the Nuxt playground, a second playground booting a second VM inside the preview,
+which froze the tab.
+
+A navigation's resulting client has no URL yet, so the SW reads the request's referrer: when
+it is a same-origin preview page, the navigation is redirected (302, with COEP and CORP as the
+kernel-token redirect has) to the same path under that `<scope>/preview/<port>`. That also
+covers a plain root-absolute link clicked inside a preview. A navigation with no readable
+preview referrer (no referrer, `no-referrer` policy, cross-origin) is left to the browser as
+before, which is why keep-prefix templates such as Starlight still set `base`.
+
+Gate: case 14 of `scripts/spike-sw-routing.mjs`, the real `sw.js` under `vm`.
+### A port takes one server per address family: Nuxt DevTools starts
+
+`TCP.listen()` refused any port already in the process's `listeners` map, whatever the
+address, where a real host binds `127.0.0.1:p` and `::1:p` as two sockets. devframe, which
+Nuxt DevTools 4.2 uses, listens on `localhost` and then binds the port it got on the other
+loopback address too (`listenWithLoopbackTwin`), a second server that hands its requests to
+the first. In the VM that second listen failed with `EADDRINUSE`, so `nuxt dev` with
+DevTools on stopped at `DF0052: Failed to listen on localhost:<port>: listen EADDRINUSE ::1`.
+
+A listen in the other family is now accepted without registering anything: the virtual
+network finds a server by port, so every dial to the port, in-process, cross-process or
+from the browser, keeps reaching the first server. A dial to `::1` therefore lands on the
+`127.0.0.1` server rather than the twin; devframe's twin forwards to that server anyway.
+What still clashes, as on Linux: a second server in a family the port already has, and any
+server beside a dual-stack `::` bind (one without `ipv6Only`).
+
+Gate: the twin scenario in `scripts/spike-net-listen-clash.mjs` — devframe's pattern run on
+the host's real Node and in the VM with identical transcripts required, plus a third server
+on `::1` that must still clash.

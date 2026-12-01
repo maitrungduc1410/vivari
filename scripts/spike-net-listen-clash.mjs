@@ -14,6 +14,13 @@
 // was delivered to the server's own endpoint and the request hung. A library that
 // probes a port by listening on it and handling EADDRINUSE is enough to trigger it.
 //
+// The other side of the same check: a port is bound once per ADDRESS FAMILY, not
+// once. devframe (Nuxt DevTools) listens on `localhost`, then binds the port it got on
+// the other loopback address too, a "twin" that hands its requests to the first
+// server. The VM refused that second listen with EADDRINUSE, so `nuxt dev` with
+// DevTools on failed to start (devframe's DF0052). The twin scenario below does what
+// devframe does, and a third listen in a family the port already has must still clash.
+//
 // HOW IT IS GATED. The in-process scenario runs on the host's real Node AND in the
 // VM and the transcripts must match. The two VM-only checks (the browser path and
 // a second process) are bounded, because the failure they guard is a hang.
@@ -62,6 +69,37 @@ a.listen(${port}, '127.0.0.1', () => {
 setTimeout(() => { console.log('ORDER ' + seen.join(' | ') + ' | TIMEOUT'); process.exit(1); }, 8000).unref();
 `;
 
+// Server A holds `port` on 127.0.0.1; a twin binds it on ::1 and hands its requests
+// to A, as devframe's listenWithLoopbackTwin does. Both addresses answer A, and a
+// third server on ::1 clashes with the twin.
+const twinSrc = (port) => `const http = require('http');
+const seen = [];
+const get = (host, then) => http.get({ host, port: ${port}, path: '/', agent: false }, (res) => {
+  let body = '';
+  res.on('data', (d) => (body += d));
+  res.on('end', () => { seen.push('get ' + host + ':' + res.statusCode + ':' + body); then(); });
+}).on('error', (e) => { seen.push('get ' + host + ' error:' + e.code); then(); });
+const a = http.createServer((req, res) => res.end('A'));
+a.listen(${port}, '127.0.0.1', () => {
+  const twin = http.createServer();
+  twin.on('request', (req, res) => a.emit('request', req, res));
+  twin.on('error', (e) => { seen.push('twin.error:' + e.code); console.log('TWIN ' + seen.join(' | ')); a.close(); });
+  twin.listen(${port}, '::1', () => {
+    seen.push('twin.listening:' + twin.address().family);
+    const c = http.createServer(() => {});
+    c.on('error', (e) => {
+      seen.push('c.error:' + e.code);
+      get('127.0.0.1', () => get('::1', () => {
+        console.log('TWIN ' + seen.join(' | '));
+        twin.close(() => a.close());
+      }));
+    });
+    c.listen(${port}, '::1');
+  });
+});
+setTimeout(() => { console.log('TWIN ' + seen.join(' | ') + ' | TIMEOUT'); process.exit(1); }, 8000).unref();
+`;
+
 const CLIENT = `const http = require('http');
 http.get({ host: '127.0.0.1', port: ${PORT}, path: '/', agent: false }, (res) => {
   let body = '';
@@ -92,11 +130,19 @@ try {
   hostOut = "HOST_FAILED: " + ((e && e.stdout) || e);
 }
 const hostLine = hostOut.split("\n").find((l) => l.startsWith("ORDER ")) || hostOut;
+fs.writeFileSync(path.join(tmp, "twin.js"), twinSrc(await freeHostPort()));
+let hostTwin = "";
+try {
+  hostTwin = execFileSync(process.execPath, [path.join(tmp, "twin.js")], { encoding: "utf8", timeout: 20000 }).trim();
+} catch (e) {
+  hostTwin = "HOST_FAILED: " + ((e && e.stdout) || e);
+}
+const hostTwinLine = hostTwin.split("\n").find((l) => l.startsWith("TWIN ")) || hostTwin;
 
 // ── in the VM ──────────────────────────────────────────────────────────────
 const h = await bootSpikeKernel();
 const DIR = "/t";
-writeProject(h.kernel, DIR, { "clash.js": clashSrc(PORT), "client.js": CLIENT });
+writeProject(h.kernel, DIR, { "clash.js": clashSrc(PORT), "twin.js": twinSrc(PORT + 1), "client.js": CLIENT });
 
 console.log("== the VM's transcript matches real Node's ==");
 {
@@ -108,6 +154,25 @@ console.log("== the VM's transcript matches real Node's ==");
     console.log("      vm:   " + vmLine);
   }
   ok(vmLine.includes("b.error:EADDRINUSE") && vmLine.includes("get:200:A"), "…the clash is reported as EADDRINUSE and A answers 200");
+}
+
+console.log("\n== a port takes one server per address family, as on real Node ==");
+{
+  const r = await h.kernel.start("node", [`${DIR}/twin.js`], { cwd: DIR, capture: true });
+  const vmLine = (r.stdout || "").split("\n").find((l) => l.startsWith("TWIN ")) || `VM_NO_OUTPUT (code=${r.code})`;
+  // A host without an IPv6 loopback cannot run the scenario at all; that is the
+  // host's limit, not a verdict on the VM.
+  if (hostTwinLine.includes("twin.error:EADDRNOTAVAIL") || hostTwinLine.includes("twin.error:EAFNOSUPPORT")) {
+    console.log("  - skipped: this host has no ::1 (" + hostTwinLine + ")");
+  } else {
+    ok(hostTwinLine === vmLine && hostTwinLine.startsWith("TWIN "), "a twin on ::1 beside a server on 127.0.0.1 behaves as on real Node");
+    if (hostTwinLine !== vmLine) {
+      console.log("      host: " + hostTwinLine);
+      console.log("      vm:   " + vmLine);
+    }
+  }
+  ok(vmLine.includes("twin.listening:IPv6") && vmLine.includes("c.error:EADDRINUSE"), "…the twin listens, and a third server in its family still clashes");
+  ok(vmLine.includes("get 127.0.0.1:200:A") && vmLine.includes("get ::1:200:A"), "…and both addresses reach A");
 }
 
 console.log("\n== the paths real Node has no equivalent of ==");
@@ -132,5 +197,5 @@ console.log("\n== the paths real Node has no equivalent of ==");
   ok(/CLIENT 200:A/.test((c && c.stdout) || ""), "a second VM process still reaches A");
 }
 
-console.log("\nRESULT: " + (failed ? `FAIL (${failed})` : "PASS — a failed listen leaves the port with its real owner"));
+console.log("\nRESULT: " + (failed ? `FAIL (${failed})` : "PASS — a failed listen leaves the port with its real owner, and a port takes one server per family"));
 process.exit(failed ? 1 : 0);
