@@ -34,6 +34,9 @@ const SW = fs.readFileSync(path.join(ROOT, "packages/studio/public/sw.js"), "utf
 const literal = SW.match(/const WS_SHIM = (`[\s\S]*?`);\n/);
 if (!literal) throw new Error("WS_SHIM not found in sw.js");
 const WS_SHIM = vm.runInNewContext(literal[1]);
+const sseLiteral = SW.match(/const SSE_SHIM = (`[\s\S]*?`);\n/);
+if (!sseLiteral) throw new Error("SSE_SHIM not found in sw.js");
+const SSE_SHIM = vm.runInNewContext(sseLiteral[1]);
 
 let failed = 0;
 const ok = (cond, msg) => {
@@ -146,6 +149,27 @@ const opensBefore = host.received.filter((d) => d.dir === "out" && d.sub === "op
 vm.runInContext(`new WebSocket('ws://localhost:3000/_nuxt/')`, widget);
 await flush();
 ok(host.received.filter((d) => d.dir === "out" && d.sub === "open").length === opensBefore, "its open frame is not relayed to the host");
+
+console.log("\n== mode C: the port comes from the hostname, with or without a tag ==");
+// A wildcard preview is served at `/` on `<token>--<port>[-<tag>].<domain>`, so the
+// shims have no /preview/<port>/ to read and must take the port from the host. They
+// used to require the `-vv` tag, so an untagged deploy (vivari.run) sent every HMR
+// socket to port 0 while HTTP, routed by the SW's own optional-tag rule, worked.
+for (const host of ["0p4e27--3000.vivari.run", "0p4e27--3000-vv.example.com", "0p4e27--3000-dev.example.com"]) {
+  const base = `https://${host}`;
+  const shimHost = makeWindow("host", "/");
+  const page = makeWindow("page", "/", base);
+  link(page, shimHost);
+  vm.runInContext(WS_SHIM, page);
+  vm.runInContext(SSE_SHIM, page);
+  // What Vite's client builds on a default-port https origin: an empty port.
+  vm.runInContext(`new WebSocket('wss://${host}:/_nuxt/'); new EventSource('/events');`, page);
+  await flush();
+  const ws = shimHost.received.find((d) => d.type === "vv-ws" && d.sub === "open");
+  const sse = shimHost.received.find((d) => d.type === "vv-sse" && d.sub === "open");
+  ok(ws && ws.port === 3000 && ws.path === "/_nuxt/", `${host}: HMR socket goes to :3000 /_nuxt/ (${ws && ws.port} ${ws && ws.path})`);
+  ok(sse && sse.port === 3000, `${host}: EventSource goes to :3000 (${sse && sse.port})`);
+}
 
 console.log("\nRESULT: " + (failed ? `FAIL (${failed})` : "PASS — a frame inside a preview has a working tunnel"));
 process.exit(failed ? 1 : 0);

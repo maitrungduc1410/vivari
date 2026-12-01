@@ -653,7 +653,7 @@ window.__vvNet = {
 // preview port -> a genuine in-VM WebSocket to the dev server's HMR socket.
 const WS_SHIM = `(function(){
 if (window.__vvWsInstalled) return; window.__vvWsInstalled = true;
-var hm = location.hostname.match(/^[a-z0-9]+--(\\d+)-vv\\./i);
+var hm = location.hostname.match(/^[a-z0-9]+--(\\d+)(?:-[a-z0-9]+)?\\./i);
 var m = location.pathname.match(/\\/preview\\/(\\d+)\\//);
 var previewPort = hm ? parseInt(hm[1], 10) : (m ? parseInt(m[1], 10) : 0);
 var tok = Math.random().toString(36).slice(2, 8);
@@ -823,7 +823,7 @@ try {
 // message/named events per the SSE spec. SSE is one-way, so there's no send() leg.
 const SSE_SHIM = `(function(){
 if (window.__vvSseInstalled) return; window.__vvSseInstalled = true;
-var hm = location.hostname.match(/^[a-z0-9]+--(\\d+)-vv\\./i);
+var hm = location.hostname.match(/^[a-z0-9]+--(\\d+)(?:-[a-z0-9]+)?\\./i);
 var m = location.pathname.match(/\\/preview\\/(\\d+)\\//);
 var previewPort = hm ? parseInt(hm[1], 10) : (m ? parseInt(m[1], 10) : 0);
 var tok = Math.random().toString(36).slice(2, 8);
@@ -940,7 +940,7 @@ var seq = 0;
 // (http://localhost:<port>/<path>), so the Network panel matches what the ws/SSE
 // shims already show. Display-only: the requestId (and thus getResponseBody) is
 // untouched.
-var _hp = location.hostname.match(/^[a-z0-9]+--(\\d+)-vv\\./i);
+var _hp = location.hostname.match(/^[a-z0-9]+--(\\d+)(?:-[a-z0-9]+)?\\./i);
 var _pp = location.pathname.match(/^\\/preview\\/(\\d+)\\//);
 var previewPort = _hp ? parseInt(_hp[1], 10) : (_pp ? parseInt(_pp[1], 10) : 0);
 function cleanUrl(u){

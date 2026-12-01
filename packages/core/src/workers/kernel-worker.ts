@@ -1096,6 +1096,29 @@ setInterval(() => {
   }
 }, 500);
 
+// The same fetches as data, for the studio's "Installing dependencies" panel.
+// The spinner above cannot carry them: its counters reset on any output, and a
+// package manager on a TTY (npm 10) repaints a spinner of its own every ~100 ms,
+// so ours is never drawn and a count read off it froze. These totals only grow,
+// for the life of the terminal, and the studio subtracts its own baseline. Sent at
+// most every 250 ms, with a trailing send so the last count is never dropped.
+const fetchTotals = new Map(); // terminalId -> { requests, bytes, timer, last }
+function countFetch(tid, size) {
+  const t = fetchTotals.get(tid) || { requests: 0, bytes: 0, timer: null, last: 0 };
+  fetchTotals.set(tid, t);
+  t.requests++;
+  t.bytes += size || 0;
+  if (t.timer) return;
+  const send = () => {
+    t.timer = null;
+    t.last = Date.now();
+    post("term-fetch", { terminalId: tid, requests: t.requests, bytes: t.bytes });
+  };
+  const wait = 250 - (Date.now() - t.last);
+  if (wait <= 0) send();
+  else t.timer = setTimeout(send, wait);
+}
+
 // Open a new interactive shell for a terminal tab. A plain shell opens in a
 // running demo's dir (or "/"). A DEMO shell (`demoId` set — the "Run" button)
 // scaffolds the project, opens in its dir, and auto-runs the dev command via
@@ -1777,6 +1800,9 @@ async function boot() {
       termByPid.delete(pid);
       pidByTerm.delete(tid);
       fetchProg.delete(tid);
+      const ft = fetchTotals.get(tid);
+      if (ft && ft.timer) clearTimeout(ft.timer);
+      fetchTotals.delete(tid);
       // If this was a demo's shell (its dev server was a child), the server just
       // died with it: forget the demo's port state so the preview 502s and a later
       // Run starts fresh (rather than being treated as a restart → reload).
@@ -1896,6 +1922,7 @@ async function boot() {
     const chunk = onFetch(s, info.size, Date.now());
     if (chunk) post("term-out", { terminalId: tid, chunk });
     fetchProg.set(tid, s);
+    countFetch(tid, info.size);
   };
   // roadmap #19 stage C: a ws frame a process relayed OUT of the VM (Vite's HMR
   // server) — forward it to the main thread, which delivers it to the preview

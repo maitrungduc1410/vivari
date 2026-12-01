@@ -75,23 +75,31 @@ export function phaseLabel(phase: RunPhaseName): string {
   }
 }
 
+/** A terminal's running fetch totals, as the kernel worker reports them. */
+export interface FetchTotals {
+  requests: number;
+  bytes: number;
+}
+
 /**
- * The kernel's fetch counters, recovered from the terminal.
+ * The counts to show for the current phase: what the run terminal has fetched
+ * since `base`, the totals when the phase began.
  *
- * `packages/core/terminal-feedback.js` folds every outbound request into one
- * repainted line — `⠧ fetching · 47 requests · 12.4 MB` — and writes it to the
- * terminal as ANSI. That number is the only live measure of install progress
- * that exists, but it reaches the studio as screen bytes rather than as data,
- * and the kernel→main message vocabulary is not ours to extend here.
+ * These come from the kernel as data (`term-fetch`), not from the terminal. They
+ * used to be read back off the spinner line `terminal-feedback.js` draws, and that
+ * line stops being drawn once the package manager draws its own: npm 10 on a TTY
+ * repaints a spinner about every 100 ms, each frame counts as output, and output
+ * resets the burst. So the panel froze on whatever the count was when npm's spinner
+ * started (a Nuxt install sat on "61 requests · 32.0 MB" for minutes while hundreds
+ * more downloaded).
  *
- * So: match the human-readable part and ignore everything else. If that text
- * ever changes shape this returns null, the UI drops the counts, and the phase
- * label carries on unaffected — a wrong number would be worse than no number.
+ * Null when nothing has been fetched since `base`, so a phase that fetches nothing
+ * shows no counts rather than "0 requests".
  */
-export function readFetchProgress(chunk: string): { requests: number; mb: number } | null {
-  const m = /(\d+) requests? · ([\d.]+) MB/.exec(chunk);
-  if (!m) return null;
-  return { requests: Number(m[1]), mb: Number(m[2]) };
+export function progressSince(totals: FetchTotals, base: FetchTotals): { requests: number; mb: number } | null {
+  const requests = totals.requests - base.requests;
+  if (requests <= 0) return null;
+  return { requests, mb: Math.max(0, totals.bytes - base.bytes) / 1048576 };
 }
 
 export function formatProgress(p: { requests: number; mb: number }): string {

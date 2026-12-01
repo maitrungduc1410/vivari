@@ -64,7 +64,7 @@ const PHASE_SRC = "packages/studio/src/vv/run-phase.ts";
 // leaf today; one `import … from "@/lib/utils"` would break this under bare
 // Node, with no bundler to resolve the alias. Gate 6 asserts that below, so the
 // precondition is checked rather than folded into this comment.
-const { fallBackToInstall, isInstallFallbackLine, isRestoreLine, readFetchProgress } =
+const { fallBackToInstall, isInstallFallbackLine, isRestoreLine, progressSince } =
   await importTs(path.join(ROOT, PHASE_SRC));
 
 let failed = 0;
@@ -402,17 +402,17 @@ console.log("\n== 6. the progress panel stops saying 'restoring' when it isn't =
     "a give-up whose error text contains 'fetching' is still a give-up",
   );
 
-  // The counts are read off the terminal's own repainted line, which belongs to
-  // another package. Build it the way that package builds it — ANSI and all —
-  // rather than from a hand-written sample, so a change to the producer's format
-  // fails here instead of silently dropping the numbers in the UI.
-  const feedback = read("packages/core/terminal-feedback.js");
-  const tmpl = /return `\$\{CLEAR_LINE\}[^`]*`;/.exec(feedback);
-  ok(!!tmpl, "found the progress-line template in terminal-feedback.js");
-  const live = "\u001b[2K\r\u001b[2m\u280b fetching · 222 requests · 38.7 MB\u001b[0m";
-  const parsed = readFetchProgress(live);
-  ok(parsed?.requests === 222 && parsed?.mb === 38.7, `parsed the live line: ${JSON.stringify(parsed)}`);
-  ok(readFetchProgress("npm warn deprecated foo@1.0.0") === null, "unrelated output yields no counts");
+  // The counts come from the kernel as data and are counted per phase. They used
+  // to be read off the terminal's spinner line, which stops being drawn once npm
+  // (on a TTY) draws its own, so the panel froze on its first number.
+  const base = { requests: 61, bytes: 32 * 1048576 };
+  const p = progressSince({ requests: 404, bytes: 140 * 1048576 }, base);
+  ok(p?.requests === 343 && Math.abs(p.mb - 108) < 1e-9, `counts what this phase fetched: ${JSON.stringify(p)}`);
+  ok(progressSince(base, base) === null, "nothing fetched since the phase began shows no counts");
+  const kwSrc = read("packages/core/src/workers/kernel-worker.ts");
+  const ctl = read("packages/studio/src/vv/controller.ts");
+  ok(/post\("term-fetch", \{ terminalId: tid, requests: t\.requests, bytes: t\.bytes \}\)/.test(kwSrc), "kernel-worker.ts posts term-fetch with the totals");
+  ok(ctl.includes('b.on("term-fetch"') && !ctl.includes("readFetchProgress"), "the controller reads term-fetch, not the terminal's bytes");
 }
 
 console.log(

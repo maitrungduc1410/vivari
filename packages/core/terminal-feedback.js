@@ -338,15 +338,19 @@ export function isUnobservable(proc) {
  * the original. It reads only the three maps named here, so anything holding those —
  * the browser kernel worker, a spike harness — gets the same answer.
  *
- * `kernel` is `{ procs, listeners, pendingHttp }`.
+ * `kernel` is `{ procs, listeners, pipeListeners, pendingHttp }`; `pipeListeners`
+ * (socket path -> pid) is optional.
  */
 export function shouldReportStallFor(kernel, pid) {
   const parentOf = new Map();
   for (const [cpid, proc] of kernel.procs) parentOf.set(cpid, proc.parentPid ?? 0);
 
   // A process that has bound a port got where it was going, and so did the shell
-  // blocked waiting on it.
-  const serving = servingPids(kernel.listeners, parentOf).has(pid);
+  // blocked waiting on it. A UNIX socket counts too: Nitro's dev worker (Nuxt's SSR)
+  // serves on a `.sock` the main server proxies to, and was reported as stalled
+  // every minute while it answered every page load.
+  const listening = [...kernel.listeners, ...(kernel.pipeListeners || [])];
+  const serving = servingPids(listening, parentOf).has(pid);
 
   // …unless requests are waiting on it, which is the one case where a silent server
   // is worth interrupting somebody about.

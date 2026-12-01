@@ -22,6 +22,7 @@ import {
   stallVerdict,
   servingPids,
   shouldReportStall,
+  shouldReportStallFor,
   isUnobservable,
   stallReportChunk,
 } from "../packages/core/terminal-feedback.js";
@@ -294,6 +295,19 @@ console.log("\n── a server is not a stalled process ──");
   // An install in another terminal is still worth reporting.
   check("an unrelated process is not", !serving.has(9));
   check("no ports means nobody is serving", servingPids(new Map(), parentOf).size === 0);
+
+  // A server on a UNIX socket is serving too. Nitro's dev worker (PID 60 here, a
+  // thread of the Nuxt process) answers SSR on a `.sock` and never prints, and was
+  // reported as stalled every minute.
+  const nitro = {
+    procs: new Map([[50, { parentPid: 2 }], [60, { parentPid: 50, isThread: true, everOutput: true }], [2, { parentPid: 1 }]]),
+    listeners: new Map([[3000, 50]]),
+    pipeListeners: new Map([["/tmp/nitro/worker-50-1.sock", 60]]),
+    pendingHttp: new Map(),
+  };
+  check("a pid listening on a UNIX socket is not reported", !shouldReportStallFor(nitro, 60));
+  nitro.pipeListeners.clear();
+  check("…and is reported once it stops listening", shouldReportStallFor(nitro, 60));
 
   // A parent cycle must not hang the walk.
   const cyclic = servingPids(new Map([[80, 5]]), new Map([[5, 6], [6, 5]]));

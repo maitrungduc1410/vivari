@@ -27,8 +27,8 @@ import type { TemplateManifest } from "./templates";
 import { loadTemplates } from "./templates-lazy";
 import { markBoot } from "./boot-marks";
 import {
-  advance, fallBackToInstall, formatProgress, isInstallFallbackLine, isRestoreLine, readFetchProgress,
-  warmRegistryConnection, type RunPhase,
+  advance, fallBackToInstall, formatProgress, isInstallFallbackLine, isRestoreLine, progressSince,
+  warmRegistryConnection, type FetchTotals, type RunPhase, type RunPhaseName,
 } from "./run-phase";
 import { createZip, encodeShare, decodeShare } from "../../../kernel-host/archive.js";
 import {
@@ -2479,10 +2479,16 @@ export class IdeController {
   // run: the fetch counters arrive as bytes on a terminal, and every other
   // terminal's bytes must be ignored.
   private runTerminalId: string | null = null;
+  // Per-terminal fetch totals from `term-fetch`, and the totals when the current
+  // run phase began, so the panel counts what this phase fetched.
+  private fetchTotals = new Map<string, FetchTotals>();
+  private runFetchBase: (FetchTotals & { phase: RunPhaseName }) | null = null;
 
   private beginRunPhase(root: string) {
     const running = this.runningProjects.get(root);
     this.runTerminalId = running?.terminalId ?? null;
+    const base = (this.runTerminalId && this.fetchTotals.get(this.runTerminalId)) || { requests: 0, bytes: 0 };
+    this.runFetchBase = { phase: "installing", ...base };
     this.applyTsIntelligence(false);
     const phase: RunPhase = {
       rootPath: root,
@@ -2507,6 +2513,7 @@ export class IdeController {
     if (!this.snap.runPhase) return;
     if (root && this.snap.runPhase.rootPath !== root) return;
     this.runTerminalId = null;
+    this.runFetchBase = null;
     this.set({ runPhase: null });
     this.enableTsIntelligence();
     // node_modules exists now (or never will), so the types harvest is finally
@@ -3736,14 +3743,23 @@ export class IdeController {
         this.consoleLine(`[boot] shell (Process Worker) booted in ${Math.round(performance.now() - t.openedAt)}ms`, "90");
         t.openedAt = 0;
       }
-      const chunk = m.chunk as string;
-      if (m.terminalId === this.runTerminalId) {
-        const p = readFetchProgress(chunk);
-        if (p) this.updateRunPhase((cur) => ({ ...cur, detail: formatProgress(p) }));
-      }
-      t.term.write(chunk);
+      t.term.write(m.chunk as string);
+    });
+    b.on("term-fetch", (m) => {
+      const id = m.terminalId as string;
+      const totals: FetchTotals = { requests: m.requests as number, bytes: m.bytes as number };
+      const prev = this.fetchTotals.get(id) ?? { requests: 0, bytes: 0 };
+      this.fetchTotals.set(id, totals);
+      const cur = this.snap.runPhase;
+      if (!cur || id !== this.runTerminalId) return;
+      // Count per phase: a restore or a dev server starting is not the install, and
+      // `advance` clears the detail when the phase moves on.
+      if (!this.runFetchBase || this.runFetchBase.phase !== cur.phase) this.runFetchBase = { phase: cur.phase, ...prev };
+      const p = progressSince(totals, this.runFetchBase);
+      if (p) this.updateRunPhase((c) => ({ ...c, detail: formatProgress(p) }));
     });
     b.on("term-exit", (m) => {
+      this.fetchTotals.delete(m.terminalId as string);
       const id = m.terminalId as string;
       const nb = this.notebookTerminal(id);
       if (nb) {
