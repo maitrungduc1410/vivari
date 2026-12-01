@@ -3,6 +3,16 @@
 From 1.1.0 on, entries are generated from [changesets](https://github.com/changesets/changesets).
 `@vivari/core` and `@vivari/react` are released together under the same version.
 
+## 1.3.7
+
+### Patch Changes
+
+- [#57](https://github.com/maitrungduc1410/vivari/pull/57) [`640a232`](https://github.com/maitrungduc1410/vivari/commit/640a232ad047a2c9984a05564321b112efef3149) Thanks [@atinux](https://github.com/atinux)! - A port can be listened on once per address family, as in Node: a server on `::1` beside one on `127.0.0.1` at the same port listens instead of failing with `EADDRINUSE`. devframe, which Nuxt DevTools uses, listens on `localhost` and then binds the same port on the other loopback address, so `nuxt dev` with DevTools on failed to start (`DF0052`). Every dial to the port still reaches the first server, which is where such a second server forwards its requests anyway. A second server in a family the port already has, or beside a dual-stack `::` server, still fails with `EADDRINUSE`. If the first server closes while the second stays open, the second takes the port over, so a dial still reaches it.
+
+- [#59](https://github.com/maitrungduc1410/vivari/pull/59) [`a202b8d`](https://github.com/maitrungduc1410/vivari/commit/a202b8d73b43bf7e88e22f750c60159fd520e969) Thanks [@atinux](https://github.com/atinux)! - A frame inside a preview, such as the Nuxt DevTools panel, can use the WebSocket and SSE tunnel. Its shim posted connection frames to the preview's window, which does not talk to the kernel, and the kernel's frames came back only to the preview itself, so the panel's RPC socket never opened and the panel stayed on "Loading...". Each preview's shim now passes a child frame's outbound frames up to its own host, and sends what comes back for that connection to the frame that opened it, including a frame in a shadow root. Only a same-origin frame is relayed: a cross-origin frame the app embeds does not get the tunnel.
+
+- [#58](https://github.com/maitrungduc1410/vivari/pull/58) [`dd0006a`](https://github.com/maitrungduc1410/vivari/commit/dd0006aa4ea7154641d0a6dddd7bb14f7a3bf224) Thanks [@atinux](https://github.com/atinux)! - A preview page that navigates a frame, or itself, to a root path stays in the preview: the Service Worker redirects that navigation to the same path under the preview its referrer names, as it already routes a root-path subresource. Nuxt DevTools opens its panel as a frame at `/__nuxt_devtools__/client/`, which used to go to the network and load the embedding page inside the preview, which for an app that embeds Vivari booted a second copy of it. A navigation with no readable preview referrer is left to the browser as before. The redirect is a 307, so a form `POST` to a root path keeps its method and body.
+
 ## 1.3.6
 
 ### Patch Changes
