@@ -146,6 +146,16 @@ export function createNetBindings({ process, liveness, syscalls, netServers, pip
   // relay (kernel.js EGRESS_PREFIX). Port first: the host may itself contain ':'.
   const egressKey = (host, port) => "\u0000oc-egress:" + (port >>> 0) + ":" + host;
 
+  // Whether `twin` may listen on the port `holder` serves, as a real host allows: once
+  // per address family. A `::` bind without ipv6Only is dual-stack, so it holds the
+  // IPv4 side of the port as well.
+  const otherFamily = (holder, twin) => {
+    if (!holder || holder._closed || holder._family === twin._family) return false;
+    if (holder._twin && !holder._twin._closed) return false;
+    const v6 = holder._family === "IPv6" ? holder : twin;
+    return v6._localAddress !== "::" || v6._ipv6Only;
+  };
+
   // ---- who is a legitimate connect() destination? ---------------------------
   // The virtual network is loopback-only: `listen()` registers a PORT, and
   // connect() finds a server by port. That is correct for every in-VM dial, but
@@ -283,6 +293,8 @@ export function createNetBindings({ process, liveness, syscalls, netServers, pip
       this._remoteAddress = "";
       this._remotePort = 0;
       this._family = "IPv4";
+      this._ipv6Only = false;
+      this._twin = null; // a server on this port in the other address family (see listen)
       this.bytesRead = 0;
       this.writeQueueSize = 0;
     }
@@ -292,14 +304,28 @@ export function createNetBindings({ process, liveness, syscalls, netServers, pip
       this._localPort = port >>> 0;
       return 0;
     }
-    bind6(address, port /*, flags */) {
+    bind6(address, port, flags) {
       this._family = "IPv6";
+      this._ipv6Only = ((flags >>> 0) & TCPConstants.UV_TCP_IPV6ONLY) !== 0;
       return this.bind(address, port);
     }
 
     listen(/* backlog */) {
       const wasEphemeral = this._localPort === 0;
-      if (!wasEphemeral && listeners.has(this._localPort)) return UV_CODES.UV_EADDRINUSE;
+      if (!wasEphemeral && listeners.has(this._localPort)) {
+        // A real host lets one port be bound once per address family: 127.0.0.1 and ::1
+        // are different sockets. devframe (Nuxt DevTools) listens on `localhost` and then
+        // binds that port on the other loopback address too, and failed here with
+        // EADDRINUSE. The virtual network finds a server by port alone, so the second
+        // handle is accepted without registering: every dial to the port keeps reaching
+        // the first one, which is what such a twin forwards its traffic to anyway.
+        const holder = listeners.get(this._localPort);
+        if (!otherFamily(holder, this)) return UV_CODES.UV_EADDRINUSE;
+        holder._twin = this;
+        this._live = true;
+        recount(this);
+        return 0;
+      }
       if (wasEphemeral) this._localPort = allocPort();
 
       // Register the port with the kernel so external requests (Service Worker /
@@ -528,6 +554,8 @@ export function createNetBindings({ process, liveness, syscalls, netServers, pip
           // so an unguarded delete drops the real server out of the map. The pipeServers
           // cleanup below already guards the same way.
           if (listeners.get(this._localPort) === this) listeners.delete(this._localPort);
+          const holder = listeners.get(this._localPort);
+          if (holder && holder._twin === this) holder._twin = null;
           if (this._kernelPort != null && syscalls && syscalls.closeServer) {
             try {
               syscalls.closeServer(this._kernelPort);
