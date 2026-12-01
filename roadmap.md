@@ -12087,6 +12087,25 @@ Follow-up from review: a socket that has not sent a byte yet was counted as idle
 header and request timeouts are not enforced. Gate: `spike-http-connections.mjs`, against
 what Node prints for the same script, on both backends.
 
+### A frame inside a preview reaches the ws/SSE tunnel: the Nuxt DevTools panel loads
+
+A preview's WebSocket and EventSource shims post connection frames to `window.parent`, and
+the kernel's frames come back only to the preview the embedder attached (`attachPreview`)
+or, through the SW, to top-level preview tabs. A frame the *app* opens inside its own
+preview posted to the app's window instead, which does not talk to the kernel, and nothing
+came back. Nuxt DevTools' panel (`/__nuxt_devtools__/client/`) opens its RPC socket to
+devframe's side-car port this way, so it connected to nothing and stayed on "Loading...".
+
+Each preview's ws shim now relays a child frame's outbound `vv-ws`/`vv-sse` frame up through
+its own `post()`, records which window opened that connId, and sends the inbound frames for
+it back to that window until the connection closes. The route is remembered per connection
+because `window.frames` leaves out a frame in a shadow root, which is where DevTools' dock
+keeps its panel. A preview's own sockets are untouched, and each shim still ignores connIds
+it does not own.
+
+Gate: `scripts/spike-sw-nested-tunnel.mjs` — the real `WS_SHIM` in three fake windows (host,
+app preview, panel kept out of `frames`). Checked in the Nuxt playground in headless Chromium:
+the panel shows its overview.
 ### A preview's root-path navigations stay in the preview: the Nuxt DevTools panel
 
 The preview SW routes a root-path *subresource* into the VM by the preview that asked

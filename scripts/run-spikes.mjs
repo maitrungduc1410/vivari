@@ -192,6 +192,10 @@ const SPIKES = [
   // Two Studio tabs on one origin: each tab's previews are served by that tab, through
   // the kernel token in the preview URL. The real sw.js under `vm`, like sw-routing.
   { name: "sw-multitab", file: "spike-sw-multitab.mjs", net: false, timeout: 60000 },
+  // A frame inside a preview (Nuxt DevTools' panel) reaches the ws/SSE tunnel through
+  // its parent preview's shim: the real WS_SHIM in three fake windows, the panel kept
+  // out of window.frames as a shadow-root iframe is.
+  { name: "sw-nested-tunnel", file: "spike-sw-nested-tunnel.mjs", net: false, timeout: 60000 },
   // Static for the same reason: Document-Isolation-Policy is Chromium-only and nothing
   // in CI runs a browser. The SW's mirroring runs under `vm` like sw-routing.
   { name: "sw-isolation-policy", file: "spike-sw-isolation-policy.mjs", net: false, timeout: 60000 },
