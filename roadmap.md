@@ -12142,3 +12142,22 @@ server beside a dual-stack `::` bind (one without `ipv6Only`).
 Gate: the twin scenario in `scripts/spike-net-listen-clash.mjs` — devframe's pattern run on
 the host's real Node and in the VM with identical transcripts required, plus a third server
 on `::1` that must still clash.
+
+### Follow-ups from reviewing #57, #58 and #59
+
+- **A loopback twin takes the port over when the server beside it closes (#57).** The twin
+  was accepted without registering, so once the first server closed, a dial to `::1` got
+  `ECONNREFUSED` where Node reaches the twin. `close()` now hands the twin the registration
+  it gave up (`_register`). Gate: the orphan scenario in `spike-net-listen-clash.mjs`.
+- **The root-path redirect is a 307 (#58).** A 302 turns a form `POST` into a GET without
+  its body, so `<form method="post" action="/login">` inside a preview would have reached
+  the guest as an empty GET. Gated under `vm` in `spike-sw-routing.mjs` case 14; a browser
+  re-sending the body across an SW-made 307 is the spec and has not been watched here.
+  Still open: the redirect carries no `__vv_kernel` token, so with two Studio tabs a new
+  frame the app creates can land on the other tab's kernel.
+- **The nested tunnel relays same-origin frames only (#59).** In modes B/C the bridge
+  trusts only preview origins, and a relayed frame arrives with the preview's origin, so a
+  cross-origin widget the app embeds could have opened a tunnel to any in-VM port. Gate:
+  the cross-origin child in `spike-sw-nested-tunnel.mjs`.
+- AGENTS.md now says what the three changes did to its sections on root-absolute
+  navigations, Starlight's base, the loopback-only network and the ws/SSE tunnel.

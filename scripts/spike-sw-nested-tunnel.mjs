@@ -14,8 +14,11 @@
 //
 // HOW IT IS GATED. The real WS_SHIM text from sw.js runs in three fake windows, a
 // kernel host, an app preview it frames, and a panel the app frames, wired with
-// postMessage that records `source` the way a browser does. The app window has no
-// `frames` entry for the panel, as with a shadow-root iframe.
+// postMessage that records `source` and `origin` the way a browser does. The app
+// window has no `frames` entry for the panel, as with a shadow-root iframe. A fourth,
+// cross-origin child stands in for a third-party widget the app embeds, which must
+// not get the tunnel: the bridge only trusts preview origins, and a relayed frame
+// arrives with the preview's.
 //
 //   run:  node scripts/spike-sw-nested-tunnel.mjs
 
@@ -46,11 +49,11 @@ const flush = async () => {
   await new Promise((r) => setTimeout(r, 0));
   while (queue.length) queue.shift()();
 };
-function makeWindow(name, pathname) {
+function makeWindow(name, pathname, base = "http://localhost:5173") {
   const listeners = [];
   const g = {
     name,
-    location: new URL(`http://localhost:5173${pathname}`),
+    location: new URL(`${base}${pathname}`),
     addEventListener: (type, fn) => type === "message" && listeners.push(fn),
     navigator: {},
     URL, Blob, ArrayBuffer, Uint8Array, btoa, console,
@@ -60,9 +63,9 @@ function makeWindow(name, pathname) {
   };
   g.window = g;
   g.parent = g;
-  g.deliver = (data, source) => queue.push(() => {
+  g.deliver = (data, source, origin = "") => queue.push(() => {
     g.received.push(data);
-    for (const fn of listeners) fn({ data, source });
+    for (const fn of listeners) fn({ data, source, origin });
   });
   // As `event.source` seen from another window. Who posted is not recorded here:
   // only the parent links below need it.
@@ -73,7 +76,7 @@ function makeWindow(name, pathname) {
 // What `parent.postMessage` looks like from inside `child`: a proxy whose
 // postMessage stamps the child as the source.
 const link = (child, parent) => {
-  child.parent = { postMessage: (data) => parent.deliver(data, child) };
+  child.parent = { postMessage: (data) => parent.deliver(data, child, child.location.origin) };
 };
 
 const host = makeWindow("host", "/");
@@ -84,7 +87,7 @@ link(panel, app);
 vm.runInContext(WS_SHIM, app);
 vm.runInContext(WS_SHIM, panel);
 // The host answers through the app window, as attachPreview does.
-const answer = (data) => app.deliver({ ...data, dir: "in" }, host);
+const answer = (data) => app.deliver({ ...data, dir: "in" }, host, host.location.origin);
 
 console.log("== a socket the panel opens reaches the host ==");
 const events = [];
@@ -134,6 +137,15 @@ await flush();
 ok(appEvents.includes("open"), "the app's socket opens");
 ok(panel.received.length === panelBefore, "…and its frames are not sent to the panel");
 ok(host.received.filter((d) => d.dir === "out" && d.sub === "open").length === 2, "each open reaches the host once");
+
+console.log("\n== a cross-origin child does not get the tunnel ==");
+const widget = makeWindow("widget", "/embed/", "https://widget.example");
+link(widget, app);
+vm.runInContext(WS_SHIM, widget);
+const opensBefore = host.received.filter((d) => d.dir === "out" && d.sub === "open").length;
+vm.runInContext(`new WebSocket('ws://localhost:3000/_nuxt/')`, widget);
+await flush();
+ok(host.received.filter((d) => d.dir === "out" && d.sub === "open").length === opensBefore, "its open frame is not relayed to the host");
 
 console.log("\nRESULT: " + (failed ? `FAIL (${failed})` : "PASS — a frame inside a preview has a working tunnel"));
 process.exit(failed ? 1 : 0);

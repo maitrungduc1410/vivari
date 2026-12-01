@@ -327,11 +327,21 @@ export function createNetBindings({ process, liveness, syscalls, netServers, pip
         return 0;
       }
       if (wasEphemeral) this._localPort = allocPort();
+      const rc = this._register(wasEphemeral);
+      if (rc) return rc;
 
-      // Register the port with the kernel so external requests (Service Worker /
-      // kernel.handleHttpRequest) route to this process. A cross-process conflict
-      // on an ephemeral port can retry a fresh one; an explicit port fails like
-      // libuv with EADDRINUSE.
+      listeners.set(this._localPort, this);
+      this._live = true;
+      recount(this);
+      return 0;
+    }
+
+    // Register the port with the kernel so external requests (Service Worker /
+    // kernel.handleHttpRequest) route to this process. A cross-process conflict
+    // on an ephemeral port can retry a fresh one; an explicit port fails like
+    // libuv with EADDRINUSE. Also used to hand a port to a loopback twin when the
+    // server holding it closes (see close).
+    _register(wasEphemeral) {
       if (syscalls && syscalls.listen) {
         let attempts = 0;
         for (;;) {
@@ -365,10 +375,6 @@ export function createNetBindings({ process, liveness, syscalls, netServers, pip
           }
         }
       }
-
-      listeners.set(this._localPort, this);
-      this._live = true;
-      recount(this);
       return 0;
     }
 
@@ -553,7 +559,8 @@ export function createNetBindings({ process, liveness, syscalls, netServers, pip
           // port returns EADDRINUSE without registering, and Node then closes that handle,
           // so an unguarded delete drops the real server out of the map. The pipeServers
           // cleanup below already guards the same way.
-          if (listeners.get(this._localPort) === this) listeners.delete(this._localPort);
+          const wasHolder = listeners.get(this._localPort) === this;
+          if (wasHolder) listeners.delete(this._localPort);
           const holder = listeners.get(this._localPort);
           if (holder && holder._twin === this) holder._twin = null;
           if (this._kernelPort != null && syscalls && syscalls.closeServer) {
@@ -576,6 +583,14 @@ export function createNetBindings({ process, liveness, syscalls, netServers, pip
               }
             }
             this._kernelPipe = null;
+          }
+          // The loopback twin now serves the port on its own, as its socket would on a
+          // real host: hand it the registration this server just gave up, so a dial
+          // still reaches it instead of failing with ECONNREFUSED.
+          const twin = this._twin;
+          this._twin = null;
+          if (wasHolder && twin && !twin._closed && !listeners.has(this._localPort)) {
+            if (twin._register(false) === 0) listeners.set(twin._localPort, twin);
           }
         }
         // A cross-process client/accepted endpoint: tell the far side it closed.

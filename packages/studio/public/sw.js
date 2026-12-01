@@ -693,7 +693,10 @@ if (navigator.serviceWorker) navigator.serviceWorker.addEventListener('message',
 var relayed = {};
 function _relay(ev){
   var d = ev.data; if (!d || (d.type !== 'vv-ws' && d.type !== 'vv-sse')) return;
-  if (d.dir === 'out' && ev.source && ev.source !== window) {
+  // Same-origin children only. The bridge trusts nothing but preview origins in
+  // modes B/C, and a frame relayed from here arrives with OUR origin, so relaying a
+  // cross-origin child (a widget the app embeds) would hand it the tunnel.
+  if (d.dir === 'out' && ev.source && ev.source !== window && ev.origin === location.origin) {
     relayed[d.connId] = ev.source;
     post(d);
   } else if (d.dir === 'in' && relayed[d.connId]) {
@@ -1362,13 +1365,14 @@ self.addEventListener("fetch", (event) => {
   // Vivari, a second copy of that app, booting a second VM. The referrer names the
   // preview (a resulting client has no URL yet), so the navigation is redirected to the
   // same path under it. Not Response.redirect(): see the 302 above for why WebKit needs
-  // COEP on it.
+  // COEP on it. 307, not 302: a 302 turns a form POST into a GET and drops its body, so
+  // `<form method="post" action="/login">` would reach the guest as an empty GET.
   if (event.request.mode === "navigate") {
     const prefix = previewPrefixOfReferrer(event.request.referrer);
     if (prefix !== null) {
       event.respondWith(
         new Response(null, {
-          status: 302,
+          status: 307,
           headers: {
             Location: prefix + url.pathname + url.search,
             "Cross-Origin-Embedder-Policy": "require-corp",

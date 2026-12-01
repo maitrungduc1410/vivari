@@ -100,6 +100,26 @@ a.listen(${port}, '127.0.0.1', () => {
 setTimeout(() => { console.log('TWIN ' + seen.join(' | ') + ' | TIMEOUT'); process.exit(1); }, 8000).unref();
 `;
 
+// The server holding the port closes while its ::1 twin stays open. On a real host the
+// twin's own socket keeps serving ::1; in the VM the twin was never registered, so it
+// has to take the port over or every dial is refused.
+const orphanSrc = (port) => `const http = require('http');
+const get = (host, then) => http.get({ host, port: ${port}, path: '/', agent: false }, (res) => {
+  let body = '';
+  res.on('data', (d) => (body += d));
+  res.on('end', () => then(host + ':' + body));
+}).on('error', (e) => then(host + ':' + e.code));
+const a = http.createServer((req, res) => res.end('A'));
+a.listen(${port}, '127.0.0.1', () => {
+  const twin = http.createServer((req, res) => res.end('T'));
+  twin.listen(${port}, '::1', () => a.close(() => get('::1', (r) => {
+    console.log('ORPHAN ' + r);
+    twin.close();
+  })));
+});
+setTimeout(() => { console.log('ORPHAN TIMEOUT'); process.exit(1); }, 8000).unref();
+`;
+
 const CLIENT = `const http = require('http');
 http.get({ host: '127.0.0.1', port: ${PORT}, path: '/', agent: false }, (res) => {
   let body = '';
@@ -142,7 +162,7 @@ const hostTwinLine = hostTwin.split("\n").find((l) => l.startsWith("TWIN ")) || 
 // ── in the VM ──────────────────────────────────────────────────────────────
 const h = await bootSpikeKernel();
 const DIR = "/t";
-writeProject(h.kernel, DIR, { "clash.js": clashSrc(PORT), "twin.js": twinSrc(PORT + 1), "client.js": CLIENT });
+writeProject(h.kernel, DIR, { "clash.js": clashSrc(PORT), "twin.js": twinSrc(PORT + 1), "orphan.js": orphanSrc(PORT + 2), "client.js": CLIENT });
 
 console.log("== the VM's transcript matches real Node's ==");
 {
@@ -173,6 +193,14 @@ console.log("\n== a port takes one server per address family, as on real Node ==
   }
   ok(vmLine.includes("twin.listening:IPv6") && vmLine.includes("c.error:EADDRINUSE"), "…the twin listens, and a third server in its family still clashes");
   ok(vmLine.includes("get 127.0.0.1:200:A") && vmLine.includes("get ::1:200:A"), "…and both addresses reach A");
+}
+
+console.log("\n== the twin keeps serving after the server it stood beside closes ==");
+{
+  const r = await h.kernel.start("node", [`${DIR}/orphan.js`], { cwd: DIR, capture: true });
+  const line = (r.stdout || "").split("\n").find((l) => l.startsWith("ORPHAN ")) || `VM_NO_OUTPUT (code=${r.code})`;
+  ok(line === "ORPHAN ::1:T", `a dial to ::1 reaches the twin, as on a real host (${line})`);
+  ok(r.code === 0, `…and the process exits once both are closed (code=${r.code})`);
 }
 
 console.log("\n== the paths real Node has no equivalent of ==");

@@ -49,7 +49,8 @@
 //      outside the studio's Vite root and `server.fs.allow` reaches above it,
 //      which is exactly why their dev URLs start with `/@fs/`.
 //  14. A frame a preview page navigates to a root path (Nuxt DevTools' panel) is
-//      redirected under that preview instead of loading the embedding page.
+//      redirected under that preview instead of loading the embedding page, with a
+//      307 so a form POST keeps its method and body.
 //
 //   run:  node scripts/spike-sw-routing.mjs
 
@@ -412,10 +413,23 @@ console.log("\n14. a frame a preview navigates to a root path stays in that prev
   ok(event.responded !== undefined, "the navigation is intercepted");
   const settled = await event.responded;
   const res = settled?.value;
-  ok(res?.status === 302 && res.headers.get("location") === "/preview/3000/__nuxt_devtools__/client/?x=1",
+  ok(res?.status === 307 && res.headers.get("location") === "/preview/3000/__nuxt_devtools__/client/?x=1",
     `redirected under the preview (${res?.status} ${res?.headers.get("location")})`);
-  ok(res?.headers.get("cross-origin-embedder-policy") === "require-corp", "the 302 carries COEP, which WebKit needs");
+  ok(res?.headers.get("cross-origin-embedder-policy") === "require-corp", "the redirect carries COEP, which WebKit needs");
   ok(ctx.__calls.fetch.length === 0 && !ctx.__proxied, "nothing is fetched or proxied on the way");
+}
+{
+  // A form POST to a root path: a 302 would make the browser re-send it as a GET with no
+  // body, so the redirect has to be one that keeps the method.
+  const ctx = loadSw();
+  const event = dispatch(ctx, {
+    url: `${ORIGIN}/login`,
+    mode: "navigate",
+    method: "POST",
+    referrer: `${ORIGIN}/preview/3000/`,
+  });
+  const res = (await event.responded)?.value;
+  ok(res?.status === 307 || res?.status === 308, `a POST is redirected with a method-preserving status (${res?.status})`);
 }
 {
   // A studio served under a scope keeps it: the prefix comes from the referrer.

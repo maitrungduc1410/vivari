@@ -1813,7 +1813,7 @@ page that waits for control must ask for it: post `vv-claim` to `registration.ac
 script already spent. Node cannot show any of this; `scripts/repro-preview-hard-reload.mjs`
 drives a real Chrome.
 
-### A guest that emits root-absolute NAVIGATION URLs escapes the preview
+### A guest's root-absolute NAVIGATION stays in the preview only by its referrer
 Under path routing (modes A/B) a preview lives at `<origin>/preview/<port>/`, and
 the SW strips that prefix before the kernel sees the request, handing it back as
 **`x-forwarded-prefix`** — Python's bridge reads it as WSGI `SCRIPT_NAME` / ASGI
@@ -1823,11 +1823,24 @@ the SW strips that prefix before the kernel sees the request, handing it back as
 The distinction that catches people is **navigation vs subresource**. A
 `fetch('/api/x')` from the preview page survives a missing prefix, because
 `routeByClient` resolves it from the iframe that issued it. A form POST, a plain
-link and a `res.redirect('/')` are top-level navigations, and `sw.js` returns
-early for `mode === "navigate"` on purpose (proxying the studio's own document
-left the page loading forever). So `action="/login"` does not reach the guest at
-all — it goes to the network and 404s against the studio itself, which is exactly
-how the session template shipped and broke on the first click.
+link, a frame's `src` and a `res.redirect('/')` are navigations, and a navigation's
+new document has no client yet, so the SW reads the request's **referrer** instead:
+a same-origin preview referrer gets a 307 to the same path under that
+`<scope>/preview/<port>` (`previewPrefixOfReferrer`). 307 and not 302, because a 302
+turns a form POST into a bodiless GET. With no readable preview referrer (a
+`Referrer-Policy: no-referrer` page, a cross-origin opener, the studio's own pages)
+the SW still leaves the navigation to the network, on purpose: proxying the studio's
+own document left the page loading forever. That case is what broke the session
+template on its first click, and it is why prefixing at the source, below, is still
+the rule. Before #58 every navigation took that path, which is also what loaded the
+whole studio inside Nuxt DevTools' panel frame.
+
+Two limits of the redirect. The `Location` carries no `__vv_kernel` token, so with two
+Studio tabs a brand-new frame the app creates (its `clientId` is empty, see the multi-tab
+section) can be routed to the other tab's kernel; a link clicked inside the preview is
+fine, because its `clientId` names the preview frame. And the POST path is gated under
+`vm` only: that a browser re-sends a navigation body across an SW-made 307 is the spec,
+not something a spike here has watched.
 
 An absent header means a wildcard per-port origin (mode C), which serves at the
 root, so the empty string is the right answer there. `spike-session-studio.mjs`
@@ -3075,10 +3088,11 @@ MDX + expressive-code) and a themed **multi-page** site — surfaced four things
 **`keepPreviewPrefix: true` is required here even though the `astro` template needs no base.**
 This was settled empirically, not assumed. Starlight renders its sidebar, prev/next pager and
 site-title link as **root-absolute** hrefs that follow Astro's `base`. Clicking one is a
-top-level navigation, and `packages/studio/public/sw.js` deliberately refuses to proxy a
-navigation carrying no `/preview/<port>/` marker (`if (event.request.mode === "navigate")
-return;` — it assumes such a document is the studio's own). With the default base those links
-render as `/guides/…`, so the site would load and then break on the first sidebar click. Hence
+navigation, and the SW keeps a navigation with no `/preview/<port>/` marker in the preview
+only when its referrer names one (see the root-absolute navigation section). That is not
+guaranteed, and the client router still needs the prefix to match the iframe's own
+`location.pathname`. With the default base those links render as `/guides/…`, so the site
+could load and then break on the first sidebar click. Hence
 `base: "/preview/4321/"` + `keepPreviewPrefix: true`. The single-page `astro` template escapes
 this only because it has no internal links at all. Note the *asset* side differs: Vite's dev URLs
 (`/@id/…`, `/@vite/client`, `/@fs/…`) are **not** base-prefixed and that is correct — they are
@@ -3997,6 +4011,16 @@ TS 7's compiler is Go, not JS. We ship the community `tsgo-wasm` build
   no duplicates). Frames carry a per-page `connId`, so broadcasting is safe — each shim keeps only
   its own. (A tab opened by pasting the URL works too, since it's just another top-level preview
   client the SW can reach.)
+- **A frame inside a preview reaches the tunnel through the preview's shim.** A frame the
+  app opens in its own preview (Nuxt DevTools' panel) posts to the app's window, which does
+  not talk to the kernel, and the kernel's frames come back only to the preview itself. So
+  each preview's ws shim relays a child's outbound `vv-ws`/`vv-sse` frame up through its own
+  `post()` and remembers which window opened that `connId`, sending the inbound frames back
+  there until the connection closes. Per connection, not `window.frames`, which leaves out a
+  frame in a shadow root. **Same-origin children only**: in modes B/C the bridge trusts only
+  preview origins, and a relayed frame arrives with the preview's origin, so relaying a
+  cross-origin widget the app embeds would hand it the tunnel. Gate:
+  `scripts/spike-sw-nested-tunnel.mjs` (the real `WS_SHIM` in fake windows).
 - **Separate preview origin (modes B & C) + pop-out isolation.** Previews are same-origin by
   default (mode A); a deploy can move them off the IDE origin so preview code (incl. your npm deps)
   can't touch IDE cookies/localStorage/OPFS. It's all client-side: a preview origin is static
@@ -4138,7 +4162,7 @@ when SSR rendered `/` fine. Fix: set `manifest.keepPreviewPrefix: true` (SW keep
 prefix) **and** point the app's base at `/preview/<port>/` so SSR and the hydrated
 client agree. Templates doing this: **Docusaurus** (`baseUrl`), **Rspress** (`base`, forwarded
 to Rsbuild as `server.base`), **Starlight** (Astro `base` — its sidebar/pager links are
-root-absolute, and the SW does not proxy a prefix-less *navigation*), **React Router 7**
+root-absolute, and a prefix-less *navigation* stays in the preview only by its referrer), **React Router 7**
 (`react-router.config.ts` `basename` + Vite `base`, both `/preview/5173/`, trailing
 slash required), **Ember** (the router's `rootURL` + Vite `base`, both
 `/preview/4200/`). Symptom if you forget: "not found" on first load / `No route
@@ -4725,6 +4749,16 @@ itself), and the loopback/unspecified literals `127.0.0.0/8`, `::1`, `::`,
 Real outbound access is `globalThis.fetch` (the host fetch), which is unaffected —
 this is about the in-VM TCP table only. `dns.lookup`'s `127.0.0.1` behaviour is
 also unchanged.
+
+**A port takes one server per address family, but the table still has one entry per
+port.** A real host binds `127.0.0.1:p` and `::1:p` as two sockets, and devframe (Nuxt
+DevTools) listens on `localhost` and then on the other loopback at the same port. So a
+`listen()` in the port's other family succeeds without registering (`otherFamily` in
+`bindings/net.js`; a dual-stack `::` bind or a second server in the same family still
+gets `EADDRINUSE`), and every dial keeps reaching the first server. When that server
+closes, the twin takes the port over (`_register`), so `::1` keeps answering as on a
+real host. The divergence that remains is the model's: a dial to either address reaches
+whichever server holds the port. Gate: `scripts/spike-net-listen-clash.mjs`.
 
 ### ESM ↔ CJS interop
 `esm.js` transpiles ESM to our sync CJS. Two traps already handled — respect them:
