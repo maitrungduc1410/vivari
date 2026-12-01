@@ -1835,12 +1835,18 @@ template on its first click, and it is why prefixing at the source, below, is st
 the rule. Before #58 every navigation took that path, which is also what loaded the
 whole studio inside Nuxt DevTools' panel frame.
 
-Two limits of the redirect. The `Location` carries no `__vv_kernel` token, so with two
-Studio tabs a brand-new frame the app creates (its `clientId` is empty, see the multi-tab
-section) can be routed to the other tab's kernel; a link clicked inside the preview is
-fine, because its `clientId` names the preview frame. And the POST path is gated under
-`vm` only: that a browser re-sends a navigation body across an SW-made 307 is the spec,
-not something a spike here has watched.
+The `Location` carries no `__vv_kernel` token, and a brand-new frame the app creates
+navigates with an empty `clientId` (see the multi-tab section), so the redirect has to say
+which Studio tab the frame belongs to some other way. `rememberReferrerFrame` does it from
+the referrer: the preview document that created the frame was itself recorded in
+`frameKernel`, so the window client at the referrer's URL names the tab, and the new frame
+(its `resultingClientId`, which survives the redirect) is recorded against it. A link
+clicked inside the preview needs none of this, because its `clientId` is the preview frame.
+Two limits remain. Two tabs showing the **same** preview URL cannot be told apart, so
+nothing is recorded and the old "first kernel window" guess decides, as it does after a
+revived SW has lost the map. And the POST path is gated under `vm` only: that a browser
+re-sends a navigation body across an SW-made 307 is the spec, not something a spike here
+has watched. Gates: `spike-sw-routing.mjs` case 14 and `spike-sw-multitab.mjs`.
 
 An absent header means a wildcard per-port origin (mode C), which serves at the
 root, so the empty string is the right answer there. `spike-session-studio.mjs`

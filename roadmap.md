@@ -12161,3 +12161,20 @@ on `::1` that must still clash.
   the cross-origin child in `spike-sw-nested-tunnel.mjs`.
 - AGENTS.md now says what the three changes did to its sections on root-absolute
   navigations, Starlight's base, the loopback-only network and the ws/SSE tunnel.
+
+### A frame the app opens at a root path is served by its own Studio tab
+
+#58 redirects a preview's root-path navigation under the preview its referrer names, but the
+redirect carries no kernel token, and a frame the app creates navigates with an empty
+`clientId`. So with two Studio tabs, Nuxt DevTools' panel could be served by the OTHER tab's
+kernel (the SW's fallback is the first kernel window). The referrer is the preview document
+that created the frame, and that document was recorded in `frameKernel` when it loaded, so
+the SW now looks up the window client at the referrer's URL and records the new frame
+against its tab before answering the 307 (`rememberReferrerFrame`). Rejected: keeping the
+token in the preview URL (the app would see it in `location.search`), adding it to the 307's
+`Location` (the token branch strips it with a 302, which turns a POST back into a GET), and
+patching `iframe.src` in the shim (misses frames a framework creates some other way).
+
+Left as it was: two tabs on the same preview URL, where the two documents cannot be told
+apart, and a revived SW that has lost the map. Both fall back to the old guess. Gate: the
+new block in `spike-sw-multitab.mjs`, which fails with the lookup disabled.

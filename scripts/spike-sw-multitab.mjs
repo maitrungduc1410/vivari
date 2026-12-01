@@ -11,6 +11,9 @@
 // The bridge now adds its kernel token to preview URLs (`__vv_kernel`); the SW maps
 // the token to the tab, records the frame, and redirects to the clean URL.
 //
+// A frame the APP creates at a root path (#58's redirect, no token) is attributed by
+// its referrer: the preview document that created it was recorded, so its tab is known.
+//
 // HOW IT IS GATED. The real sw.js runs under `vm`. Two fake kernel windows answer
 // every vv-http request with their own name, so each check reads which tab served it.
 // The client list puts tab B FIRST, so the fallback heuristic picks B and only real
@@ -85,10 +88,10 @@ function loadSw() {
     for (const fn of listeners.message) fn({ data, source, ports: [], waitUntil: (p) => waits.push(p) });
     await Promise.all(waits);
   };
-  const request = async ({ url, mode = "cors", clientId = "", resultingClientId = "" }) => {
+  const request = async ({ url, mode = "cors", clientId = "", resultingClientId = "", referrer = "" }) => {
     let responded;
     const event = {
-      request: { url: ORIGIN + url, referrer: "", mode, method: "GET", headers: new Headers() },
+      request: { url: ORIGIN + url, referrer: referrer && ORIGIN + referrer, mode, method: "GET", headers: new Headers() },
       clientId,
       resultingClientId,
       respondWith: (p) => (responded = Promise.resolve(p)),
@@ -220,6 +223,51 @@ console.log("\n== ws/SSE frames from a preview go to its own tab ==");
   sw.frame("frame-A", "/preview/5173/");
   await sw.message({ id: "frame-A" }, { type: "vv-ws", dir: "out", sub: "open", connId: 1 });
   ok(a.got.some((m) => m.type === "vv-ws") && !b.got.some((m) => m.type === "vv-ws"), "the HMR socket frame reaches tab A only");
+}
+
+console.log("\n== a frame the app opens at a root path goes to the app's own tab ==");
+{
+  // Nuxt DevTools' panel: the app creates an iframe at /__nuxt_devtools__/client/. The
+  // SW redirects it under the preview its referrer names (#58), with no kernel token,
+  // and a new frame's navigation has an empty clientId. Tab B is listed first, so only
+  // the referrer lookup can reach tab A.
+  const sw = loadSw();
+  sw.kernel("tab-B");
+  const a = sw.kernel("tab-A");
+  await sw.message(a, { type: "vv-kernel-host", token: "aaaaaa" });
+  await sw.message(sw.clients[0], { type: "vv-kernel-host", token: "bbbbbb" });
+  await sw.request({ url: "/preview/3000/?__vv_kernel=aaaaaa", mode: "navigate", resultingClientId: "frame-A" });
+  await sw.request({ url: "/preview/3000/?__vv_kernel=bbbbbb", mode: "navigate", resultingClientId: "frame-B" });
+  sw.frame("frame-A", "/preview/3000/about");
+  sw.frame("frame-B", "/preview/3000/");
+
+  const hop = await sw.request({ url: "/__nuxt_devtools__/client/", mode: "navigate", resultingClientId: "panel-A", referrer: "/preview/3000/about" });
+  ok(hop.status === 307 && hop.location === "/preview/3000/__nuxt_devtools__/client/", `the panel is redirected under the preview (${hop.status} ${hop.location})`);
+  const doc = await sw.request({ url: "/preview/3000/__nuxt_devtools__/client/", mode: "navigate", resultingClientId: "panel-A" });
+  ok(servedBy(doc) === "tab-A", `…and served by the tab whose preview opened it (${servedBy(doc)})`);
+  sw.frame("panel-A", "/preview/3000/__nuxt_devtools__/client/");
+  const sub = await sw.request({ url: "/preview/3000/__nuxt_devtools__/client/app.js", clientId: "panel-A" });
+  ok(servedBy(sub) === "tab-A", `…as are its subresources (${servedBy(sub)})`);
+
+  // A link clicked inside the preview names the preview frame as its client.
+  await sw.request({ url: "/login", mode: "navigate", clientId: "frame-A", resultingClientId: "frame-A2", referrer: "/preview/3000/about" });
+  const login = await sw.request({ url: "/preview/3000/login", mode: "navigate", clientId: "frame-A", resultingClientId: "frame-A2" });
+  ok(servedBy(login) === "tab-A", `a root-path link clicked in tab A's preview stays in tab A (${servedBy(login)})`);
+}
+{
+  // The limit: two tabs showing the SAME preview URL. Nothing tells the two documents
+  // apart, so nothing is recorded and the old fallback decides, as before.
+  const sw = loadSw();
+  sw.kernel("tab-B");
+  const a = sw.kernel("tab-A");
+  await sw.message(a, { type: "vv-kernel-host", token: "aaaaaa" });
+  await sw.message(sw.clients[0], { type: "vv-kernel-host", token: "bbbbbb" });
+  await sw.request({ url: "/preview/3000/?__vv_kernel=aaaaaa", mode: "navigate", resultingClientId: "frame-A" });
+  await sw.request({ url: "/preview/3000/?__vv_kernel=bbbbbb", mode: "navigate", resultingClientId: "frame-B" });
+  sw.frame("frame-A", "/preview/3000/");
+  sw.frame("frame-B", "/preview/3000/");
+  await sw.request({ url: "/__nuxt_devtools__/client/", mode: "navigate", resultingClientId: "panel-X", referrer: "/preview/3000/" });
+  ok(sw.peek("frameKernel.has('panel-X')") === false, "with the same preview URL in both tabs, no guess is recorded");
 }
 
 console.log("\n== routing maps forget clients that are gone ==");

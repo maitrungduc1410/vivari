@@ -1371,14 +1371,17 @@ self.addEventListener("fetch", (event) => {
     const prefix = previewPrefixOfReferrer(event.request.referrer);
     if (prefix !== null) {
       event.respondWith(
-        new Response(null, {
-          status: 307,
-          headers: {
-            Location: prefix + url.pathname + url.search,
-            "Cross-Origin-Embedder-Policy": "require-corp",
-            "Cross-Origin-Resource-Policy": "same-origin",
-          },
-        }),
+        rememberReferrerFrame(event).then(
+          () =>
+            new Response(null, {
+              status: 307,
+              headers: {
+                Location: prefix + url.pathname + url.search,
+                "Cross-Origin-Embedder-Policy": "require-corp",
+                "Cross-Origin-Resource-Policy": "same-origin",
+              },
+            }),
+        ),
       );
       return;
     }
@@ -1431,6 +1434,38 @@ function referrerIsOwnDevModule(referrer) {
   }
   return r.origin === self.location.origin && r.pathname.startsWith("/@fs/");
 }
+
+// Which tab a root-path navigation from a preview belongs to. The redirect above carries
+// no kernel token, and a frame the app creates navigates with an EMPTY clientId (see
+// frameKernel), so the redirected request would fall back to "the first kernel window"
+// and, with two Studio tabs, could be served by the other tab. Its referrer is the
+// preview document that created it, and that document's own navigation was recorded in
+// frameKernel, so find the window client at the referrer's URL and give the new frame
+// its kernel. The redirect keeps resultingClientId, so the next request finds it.
+// Ambiguous when two tabs show the same preview URL: then nothing is recorded and the
+// old guess stands, as it does after a revived SW has lost the map.
+async function rememberReferrerFrame(event) {
+  const frame = event.resultingClientId;
+  if (!frame) return;
+  try {
+    const known = event.clientId && frameKernel.get(event.clientId);
+    if (known) return rememberFrame(frame, known);
+    const ref = stripHash(event.request.referrer);
+    const clients = await self.clients.matchAll({ type: "window" });
+    const kernels = new Set();
+    for (const c of clients) {
+      const k = frameKernel.get(c.id);
+      if (k && stripHash(c.url) === ref) kernels.add(k);
+    }
+    if (kernels.size === 1) rememberFrame(frame, [...kernels][0]);
+  } catch {
+    /* no client list: keep the fallback */
+  }
+}
+const stripHash = (u) => {
+  const i = (u || "").indexOf("#");
+  return i === -1 ? u || "" : u.slice(0, i);
+};
 
 // The `<scope>/preview/<port>` a same-origin preview referrer is under, or null.
 function previewPrefixOfReferrer(referrer) {
