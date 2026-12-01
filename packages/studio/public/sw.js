@@ -1335,6 +1335,31 @@ self.addEventListener("fetch", (event) => {
   // ever served from one.
   if (referrerIsOwnDevModule(event.request.referrer)) return;
 
+  // A frame a preview page navigates to a root path, such as Nuxt DevTools' panel at
+  // /__nuxt_devtools__/client/, belongs to that preview: the app means its own server's
+  // root, as it does for a root-path subresource (routeByClient). Left to the network,
+  // it loaded the embedding page itself inside the preview — for an app that embeds
+  // Vivari, a second copy of that app, booting a second VM. The referrer names the
+  // preview (a resulting client has no URL yet), so the navigation is redirected to the
+  // same path under it. Not Response.redirect(): see the 302 above for why WebKit needs
+  // COEP on it.
+  if (event.request.mode === "navigate") {
+    const prefix = previewPrefixOfReferrer(event.request.referrer);
+    if (prefix !== null) {
+      event.respondWith(
+        new Response(null, {
+          status: 302,
+          headers: {
+            Location: prefix + url.pathname + url.search,
+            "Cross-Origin-Embedder-Policy": "require-corp",
+            "Cross-Origin-Resource-Policy": "same-origin",
+          },
+        }),
+      );
+      return;
+    }
+  }
+
   // A top-level navigation that reached here is NOT a preview (preview navigations
   // match the PREVIEW_MARKER branch above). It is the studio app's own document —
   // never proxy it: let the browser fetch it from the network so it loads even
@@ -1381,6 +1406,13 @@ function referrerIsOwnDevModule(referrer) {
     return false;
   }
   return r.origin === self.location.origin && r.pathname.startsWith("/@fs/");
+}
+
+// The `<scope>/preview/<port>` a same-origin preview referrer is under, or null.
+function previewPrefixOfReferrer(referrer) {
+  if (!referrerIsPreview(referrer)) return null;
+  const m = new URL(referrer).pathname.match(/^(.*?\/preview\/\d+)\//);
+  return m ? m[1] : null;
 }
 
 function referrerIsPreview(referrer) {

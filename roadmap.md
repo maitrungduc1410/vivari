@@ -12087,6 +12087,23 @@ Follow-up from review: a socket that has not sent a byte yet was counted as idle
 header and request timeouts are not enforced. Gate: `spike-http-connections.mjs`, against
 what Node prints for the same script, on both backends.
 
+### A preview's root-path navigations stay in the preview: the Nuxt DevTools panel
+
+The preview SW routes a root-path *subresource* into the VM by the preview that asked
+(`routeByClient`), but let every *navigation* without a `/preview/<port>/` marker go to the
+network, on the reasoning that such a document is the studio's own. Nuxt DevTools opens its
+panel as a frame at `/__nuxt_devtools__/client/`, so the panel loaded the embedding page
+instead: in the Nuxt playground, a second playground booting a second VM inside the preview,
+which froze the tab.
+
+A navigation's resulting client has no URL yet, so the SW reads the request's referrer: when
+it is a same-origin preview page, the navigation is redirected (302, with COEP and CORP as the
+kernel-token redirect has) to the same path under that `<scope>/preview/<port>`. That also
+covers a plain root-absolute link clicked inside a preview. A navigation with no readable
+preview referrer (no referrer, `no-referrer` policy, cross-origin) is left to the browser as
+before, which is why keep-prefix templates such as Starlight still set `base`.
+
+Gate: case 14 of `scripts/spike-sw-routing.mjs`, the real `sw.js` under `vm`.
 ### A port takes one server per address family: Nuxt DevTools starts
 
 `TCP.listen()` refused any port already in the process's `listeners` map, whatever the
