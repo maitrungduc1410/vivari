@@ -3,6 +3,12 @@
 From 1.1.0 on, entries are generated from [changesets](https://github.com/changesets/changesets).
 `@vivari/core` and `@vivari/react` are released together under the same version.
 
+## 1.3.8
+
+### Patch Changes
+
+- [`7599cee`](https://github.com/maitrungduc1410/vivari/commit/7599cee7f75639a0ea27d672aaee2bf72d3911a7) Thanks [@maitrungduc1410](https://github.com/maitrungduc1410)! - With two Studio tabs open on one origin, a frame a preview's app opens at a root path, such as the Nuxt DevTools panel, is served by that preview's own tab. The Service Worker's redirect for such a frame carried nothing naming the tab, so the panel could be served by the other tab's kernel. The redirect now looks up the preview document that opened the frame and records the frame against its tab. Two tabs showing the same preview URL still cannot be told apart and keep the previous behaviour.
+
 ## 1.3.7
 
 ### Patch Changes
