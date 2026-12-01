@@ -256,16 +256,20 @@ setTimeout(() => { console.log("CLIENT TIMEOUT"); process.exit(2); }, 8000);
 // ENOTFOUND compares the code only: in-VM DNS resolves every name, so the VM's
 // error comes from connect(), not getaddrinfo, and its message says so.
 const deadPort = await freePort();
-const resetter = net.createServer((sock) => sock.resetAndDestroy());
+// The reset waits for the client's first byte. Resetting on accept races the
+// client's 'connect' handler on the host: if the RST lands first, getpeername
+// fails and real Node reports remoteAddress as undefined, so the oracle flips
+// between runs while the VM (which records the peer) stays put.
+const resetter = net.createServer((sock) => sock.once("data", () => sock.resetAndDestroy()));
 await new Promise((r) => resetter.listen(0, "127.0.0.1", r));
 const RESET_PORT = resetter.address().port;
-const dialSrc = ({ port, host, msg, end }) => `const net = require("net");
+const dialSrc = ({ port, host, msg, end, poke }) => `const net = require("net");
 const seen = [];
 const s = net.connect(${port}, ${JSON.stringify(host)});
 seen.push("pre:" + s.remoteAddress);
 s.on("connect", () => {
   seen.push("connect:" + s.remoteAddress + ":" + (s.remotePort === ${port}) + ":" + s.remoteFamily);
-  ${end ? "s.end();" : ""}
+  ${end ? "s.end();" : ""}${poke ? 's.write("x");' : ""}
 });
 s.on("error", (e) => seen.push("error:" + e.code${msg ? ' + ":" + e.message' : ""}));
 s.on("close", (h) => { seen.push("close:hadError=" + h); console.log("ORDER " + seen.join(" | ")); process.exit(0); });
@@ -274,7 +278,7 @@ setTimeout(() => { console.log("ORDER TIMEOUT " + seen.join(" | ")); process.exi
 const DIALS = [
   { name: "refused port: 'error' ECONNREFUSED (Node's message), no 'connect'", port: deadPort, msg: true },
   { name: "unresolvable name: the host's own lookup error code, no 'connect'", port: 80, target: "nonexistent.invalid" },
-  { name: "reset after connect: 'connect', then 'error' ECONNRESET", port: RESET_PORT, msg: true },
+  { name: "reset after connect: 'connect', then 'error' ECONNRESET", port: RESET_PORT, msg: true, poke: true },
   { name: "successful dial: remoteAddress/remotePort/family are the relay's real peer", port: ECHO_PORT, msg: true, end: true },
 ];
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "vv-net-relay-"));
