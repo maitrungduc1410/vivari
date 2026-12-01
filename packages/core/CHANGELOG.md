@@ -3,6 +3,12 @@
 From 1.1.0 on, entries are generated from [changesets](https://github.com/changesets/changesets).
 `@vivari/core` and `@vivari/react` are released together under the same version.
 
+## 1.3.9
+
+### Patch Changes
+
+- [`bb79d05`](https://github.com/maitrungduc1410/vivari/commit/bb79d05ba203f2fb69a008e4edde836b1e54467d) Thanks [@maitrungduc1410](https://github.com/maitrungduc1410)! - On a wildcard preview origin without a tag (`<token>--<port>.<domain>`), the preview's WebSocket and EventSource shims now read the port from the hostname. They required the `-vv` tag, so HMR sockets went to port 0 and a Nuxt or Vite preview needed a manual reload after every save. The install panel's request count also keeps moving now: it comes from the kernel as data instead of the terminal spinner, which npm's own TTY spinner kept clearing. And a process serving on a UNIX socket, such as Nitro's dev worker, is no longer reported as stalled.
+
 ## 1.3.8
 
 ### Patch Changes
