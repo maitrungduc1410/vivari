@@ -1947,8 +1947,9 @@ Vite-based `dev` uses `--configLoader native` (Vite 8 / rolldown — no esbuild)
   13 re-categorised.
 - ✅ **Phase 2 (`[SPIKE]`, meta-frameworks — shipped `experimental`)** — Fullstack: Nuxt 3,
   SvelteKit, React Router 7 (Remix), Astro. Docs: Slidev. (React Router 7, Astro, and Slidev
-  have since **graduated**; SvelteKit + Nuxt stay `experimental`, blocked on the rolldown
-  Vite-8 SSR-optimize wasi/tokio panic.)
+  have since **graduated**; Nuxt graduated on Nuxt 4 / Vite 8, see "The Nuxt template moves to
+  Nuxt 4"; SvelteKit stays `experimental`, blocked on the rolldown Vite-8 SSR-optimize
+  wasi/tokio panic.)
 - ✅ **Phase 3 (`[SPIKE]`)** — Frontend variants: Preact, Lit, Solid, Qwik (now proven headless by
   `scripts/spike-{preact,lit,solid,qwik}.mjs` → **graduated to non-experimental**; Qwik rides the
   merged esbuild-wasm aliasing + in-process service and runs `qwikVite({ csr: true })`). Backends:
@@ -12178,3 +12179,72 @@ patching `iframe.src` in the shim (misses frames a framework creates some other 
 Left as it was: two tabs on the same preview URL, where the two documents cannot be told
 apart, and a revived SW that has lost the map. Both fall back to the old guess. Gate: the
 new block in `spike-sw-multitab.mjs`, which fails with the lookup disabled.
+
+### The Nuxt template moves to Nuxt 4, Vite 8 and the latest Vue
+
+The template had pinned `nuxt ^3.14.0` since it was written, with no recorded reason; the
+blockers in this file (the rolldown SSR panic, `oxc-parser` on wasm32, the vite-node socket)
+applied to both majors, and #44 had already measured Nuxt 4 rendering. It is now Nuxt 4.7.1,
+Vite 8.4.0 (rolldown 1.3.4) and Vue 3.5.46, with Nuxt 4's `app/` layout and a
+`compatibilityDate`. Measured headless with the spike harness and no lock: `npm install` exits
+0 in 40.8 s, `npm run dev` binds :3000, and `GET /` returns 200 with the page 7.2 s later.
+
+rolldown 1.3 lists `@rolldown/binding-wasm32-wasi` in its `optionalDependencies` again, so npm
+installed it with no help from the template (1.3.4 landed beside rolldown 1.3.4). The Vite 8
+templates still declare `~1.2.0` because they were written against rolldown 1.2.2+, which had
+dropped it; a `vite ^8` that now resolves rolldown 1.3 next to a 1.2 binding is worth checking
+separately. `nuxt` stayed `experimental` and in `NOT_BOOTABLE` until it had been tested in a
+browser Studio and the lock gate had booted it from a generated lock; both happened, see the
+end of this entry.
+
+Testing it in the Studio turned up two runtime gaps, both on the path Nuxt 4's telemetry
+question takes when `NUXT_TELEMETRY_DISABLED` is not set (a `npm run dev` typed by hand):
+
+- `tty.WriteStream` was a plain object, and `@clack/core` pipes stdin into
+  `new tty.WriteStream(0)`, so the prompt threw `dest.on is not a function` and `nuxt dev`
+  answered every request with 500. `tty.ReadStream`/`WriteStream` now extend
+  `Readable`/`Writable`.
+- The prompt then drew and took no keys. npm runs a script with `stdio: 'inherit'`, and in
+  here that word sets the child's `isTTY` without connecting any data path: keystrokes reach
+  the shell's foreground job (npm) and stopped there. `child_process.spawn` now relays its own
+  stdin to such a child while it runs, when it has a terminal. `sh` and the watch supervisor
+  already forward keys themselves and opt out with `vvRelayStdin: false`; `npx` and the
+  python wrappers had the same gap and are covered by the relay.
+
+Both are gated in `spike-terminal-tty.mjs` (red without the fix). Still open: Nuxt 4 HMR in a
+browser. In the VM the HMR socket gets `connected` and, on save, a `js-update` for
+`/app.vue` (the URL the client loaded it under), with or without a TTY; the dashboard simply
+does not print HMR lines. Why a browser did not apply it is not yet known.
+
+Then Enter did the wrong thing: on the yes/no prompt it flipped the answer and never
+submitted. `sh` turned every `\r` it forwarded into `\n`, which is a cooked terminal's ICRNL
+applied regardless of mode. Readline reads `\n` as `enter` and clack submits on `return`
+(`\r`) only, treating `enter` as a cursor key. The translation moved into the reading
+runtime, keyed on that process's own `isRaw`; forwarders pass bytes through. The `inherit`
+relay taps stdin before translation so a raw-mode grandchild under a cooked npm still gets
+`\r`. Gated in `spike-terminal-tty.mjs` for raw and cooked readers under `node`, `sh -c` and
+an interactive `sh`; putting the old `sh` back fails exactly the interactive raw case.
+
+With the prompt fixed the app rendered and then did nothing: no HMR, and its button never
+counted. The preview tab was on `:32768`, not `:3000`. Recorded in the VM, `nuxt dev` 4.7
+listens on 32768 at +0.9 s and closes it (a free-port probe), binds `:3000` at +1.0 s and
+Vite's HMR `:24678` at +4.3 s, and its Nitro worker thread binds 32768 again at +6.3 s to serve
+SSR alone. The studio took a project's first listen as its preview, so the page came from the
+worker: it rendered, and its client never hydrated against the server that runs Vite. The
+choice is now `previewRoleFor` (`packages/core/preview-port.js`): a single-server project
+waits for the port its template declares, and falls back to another port it bound after
+15 s, for a server that moved off a busy one. Multi-preview templates keep the old rule.
+`spike-preview-port.mjs` replays the measured sequence; the old rule fails it on exactly the
+32768 choice.
+
+With those fixed it works in a browser Studio: the preview opens on `:3000`, the counter
+counts, and a save hot-updates the page. Nuxt left `experimental` and `NOT_BOOTABLE` and joined
+`COVERAGE`. Its generated lock passes both guards (esbuild, rollup and lightningcss resolve to
+their wasm drop-ins) and the corpus gate installs it in 6.8 s and boots it. The template's own
+gate is `spike-nuxt.mjs` (net tier, in CI's framework step): the shipped files and dev command,
+installed from the lock, render `/`, serve the Vite client and the component, and a save of
+`app/app.vue` pushes a `js-update` over an HMR socket opened the way the preview's shim opens
+one. A spike has no browser, so it requests `/_nuxt/app.vue` itself first: Vite only sends
+updates for modules a client has loaded, and without it a save produced only a `file-changed`
+event.
+

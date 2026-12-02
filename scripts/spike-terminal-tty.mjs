@@ -105,6 +105,77 @@ process.stdin.on('keypress', (s, key) => {
   ok(text === "DONE", "…and nothing to a stream that is not one", text);
 }
 
+console.log("== tty.WriteStream is a stream ==");
+// @clack/core (consola's prompt, which Nuxt uses to ask about telemetry) does
+// exactly this. With plain-object tty streams `pipe` threw `dest.on is not a
+// function` and every request to `nuxt dev` answered 500.
+k.writeFile("/tmp/clack.js", `const tty = require('tty');
+const { Writable, Readable } = require('stream');
+const e = new tty.WriteStream(0);
+let got = '';
+e._write = (c, enc, cb) => { got += c; cb(); };
+process.stdin.pipe(e);
+new tty.WriteStream(1).write('VIA1\\n');
+setTimeout(() => {
+  process.stdout.write('PIPE ' + JSON.stringify({ w: e instanceof Writable, r: new tty.ReadStream(0) instanceof Readable, got }) + '\\n');
+  process.exit(0);
+}, 1000);`);
+{
+  const start = h.out.length;
+  const pid = k.launch("node", ["/tmp/clack.js"], { cwd: "/", env: { PATH: "/bin" }, winsize: SIZE });
+  await new Promise((r) => setTimeout(r, 600));
+  k.sendStdin(pid, new TextEncoder().encode("abc"));
+  for (let i = 0; i < 40 && !h.out.slice(start).join("").includes("PIPE"); i++) await new Promise((r) => setTimeout(r, 100));
+  const text = h.out.slice(start).join("");
+  const m = text.match(/PIPE (\{.*\})/);
+  const res = m ? JSON.parse(m[1]) : null;
+  ok(res && res.w && res.r, "tty.WriteStream and tty.ReadStream are a Writable and a Readable", m && m[1]);
+  ok(res && res.got === "abc", "…stdin pipes into a WriteStream whose _write was replaced", res && res.got);
+  ok(text.includes("VIA1"), "…and WriteStream(1) writes where process.stdout does", text.slice(0, 80));
+}
+
+console.log("== an inherited fd 0 gets the keystrokes, with Enter as its mode wants ==");
+// `npm run dev` spawns the script with stdio:'inherit'. On a real machine the
+// script reads the terminal directly; here keystrokes reach the foreground job,
+// which is npm, and used to stop there, so a prompt under `npm run` (Nuxt's
+// telemetry question) could not be answered. The parent below never reads stdin.
+//
+// Enter arrives as \r and the reader's line discipline decides: a raw-mode reader
+// keeps \r (readline's `return`, which prompt libraries submit on), a cooked one
+// gets \n. `sh` used to turn every \r into \n on the way through, so clack's yes/no
+// prompt read Enter as a cursor key and flipped its answer instead of submitting.
+k.writeFile("/tmp/inh-parent.js", `require('child_process').spawn('node', ['/tmp/inh-child.js', process.argv[2]], { stdio: 'inherit' }).on('exit', (c) => process.exit(c));`);
+k.writeFile("/tmp/inh-child.js", `if (process.argv[2] === 'raw') process.stdin.setRawMode(true);
+let got = '';
+process.stdin.on('data', (d) => { got += d; if (got.includes('q')) { process.stdout.write('GOT ' + JSON.stringify(got) + '\\n'); process.exit(0); } });`);
+for (const mode of ["raw", "cooked"]) {
+  const want = mode === "raw" ? "a\rq" : "a\nq";
+  for (const [label, cmd, args, typed] of [
+    ["node parent", "node", ["/tmp/inh-parent.js", mode], ""],
+    ["sh -c 'node parent'", "sh", ["-c", `node /tmp/inh-parent.js ${mode}`], ""],
+    ["interactive sh", "sh", [], `node /tmp/inh-parent.js ${mode}\r`],
+  ]) {
+    const start = h.out.length;
+    let exited = false;
+    const pid = k.launch(cmd, args, { cwd: "/", env: { PATH: "/bin" }, winsize: SIZE });
+    const target = typed ? null : pid;
+    const done = new Promise((r) => { const t = setInterval(() => { if (h.out.slice(start).join("").includes("GOT ") || !k.procs.has(pid)) { clearInterval(t); exited = !k.procs.has(pid) || !!typed; r(); } }, 50); setTimeout(() => { clearInterval(t); r(); }, 10000); });
+    if (typed) {
+      await new Promise((r) => setTimeout(r, 1200));
+      k.sendStdin(pid, new TextEncoder().encode(typed));
+    }
+    await new Promise((r) => setTimeout(r, 1500));
+    k.sendStdin(target ?? pid, new TextEncoder().encode("a\r"));
+    await new Promise((r) => setTimeout(r, 200));
+    k.sendStdin(target ?? pid, new TextEncoder().encode("q"));
+    await done;
+    const m = h.out.slice(start).join("").match(/GOT (".*")/);
+    ok(m && JSON.parse(m[1]) === want, `${label}, ${mode}: the grandchild reads each key once, Enter as ${mode === "raw" ? "\\r" : "\\n"}`, m && m[1]);
+    if (!typed) ok(exited, `${label}, ${mode}: …and the parent exits with it`);
+    if (typed) k.stop(pid);
+  }
+}
+
 console.log("== Ctrl-C in the interactive shell ==");
 // The shell turns Ctrl-C into one SIGINT for its foreground job. It used to arrive
 // twice when the handler made a syscall (the kernel's message and the SAB bit

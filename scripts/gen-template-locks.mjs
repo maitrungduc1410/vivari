@@ -95,11 +95,11 @@ export const REGISTRY = "https://registry.npmjs.org";
 // writes the lock in for exactly that reason, and `spike-install-latency.mjs`
 // refuses an id here that has no such gate.
 //
-// 63 templates are eligible; 59 are here. The four missing ones are `nuxt`,
-// `slidev`, `vitepress` and `vitest`, and none of them is refused over its lock:
-// the first three cannot be BOOTED in this VM at all — measured with and
-// without a lock, identically — and `vitest` has no port to bind, so the gate
-// below cannot produce the evidence this list requires. See NOT_BOOTABLE.
+// 63 templates are eligible; 60 are here. The three missing ones are `slidev`,
+// `vitepress` and `vitest`, and none of them is refused over its lock: the first
+// two cannot be BOOTED in this VM at all — measured with and without a lock,
+// identically — and `vitest` has no port to bind, so the gate below cannot
+// produce the evidence this list requires. See NOT_BOOTABLE.
 //
 // The gate for every id below is scripts/spike-template-locks.mjs, which
 // installs each one in the VM from this exact generated file — with the
@@ -175,6 +175,10 @@ export const COVERAGE = [
   "next-ts",
   "next-js",
   "sveltekit",
+  // Nuxt 4 on Vite 8. Listed in NOT_BOOTABLE until the template moved off Nuxt 3:
+  // installed from this lock it boots (esbuild, rollup and lightningcss aliased),
+  // and spike-nuxt.mjs gates its render and HMR.
+  "nuxt",
   "react-router",
   // The heavy fullstack templates the original report named. Both were refused
   // until the generator started aliasing esbuild, whose install script exits 1
@@ -208,13 +212,14 @@ export const COVERAGE = [
  * arm, so the in-VM npm cache is cold both times and the two are comparable —
  * `nolock` being the same template with no lock at all:
  *
- *   nuxt       lock 597 req / 37.7 MiB, nolock 1342 / 574.0 — neither binds.
- *              `oxc-parser` throws `Unsupported architecture on Linux: wasm32`
- *              and it is not an alias-table member, so nothing substitutes it.
  *   slidev     lock 681 / 92.9, nolock 1376 / 347.3 — neither binds.
  *   vitepress  lock 125 / 20.2, nolock  293 / 165.3 — neither binds.
  *
- * The lock is a large win on all three and it buys nothing, which is the whole
+ * `nuxt` was here too (`oxc-parser` threw on wasm32) and left when the template
+ * moved to Nuxt 4: oxc now fetches its wasm binding at startup, and the template
+ * boots from its lock.
+ *
+ * The lock is a large win on both and it buys nothing, which is the whole
  * reason they are here rather than in COVERAGE. An earlier revision of this
  * block quoted lower figures for both arms — the lock arm was measured over a
  * batch sharing one kernel, so each template was charged only for what the
@@ -225,11 +230,11 @@ export const COVERAGE = [
  *
  * They are listed rather than merely omitted so the reason travels with them:
  * "we could not prove it" is a different thing from "it broke", and the first
- * three would ship the moment their template boots in the VM for reasons that
+ * two would ship the moment their template boots in the VM for reasons that
  * have nothing to do with this file. spike-install-latency.mjs asserts the two
  * sets do not overlap.
  */
-export const NOT_BOOTABLE = new Set(["nuxt", "slidev", "vitepress", "vitest"]);
+export const NOT_BOOTABLE = new Set(["slidev", "vitepress", "vitest"]);
 
 const args = process.argv.slice(2);
 const all = args.includes("--all");

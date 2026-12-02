@@ -5014,6 +5014,23 @@ there — as `child.stdin` for a piped fd 0, and as `_vvStdin` for `sh` and the 
 supervisor, which stand in for the kernel's fd table — and the cascade above is
 unaffected, because it turns on pids and not on stdin.
 
+**Every other caller gets the relay for free.** A child spawned with fd 0 `'inherit'`
+while the parent has a terminal is handed whatever arrives on the parent's stdin until it
+exits (`relayInheritedStdin` in `builtins/child_process.js`), because keystrokes go to the
+shell's foreground job and in here nothing else would pass them on. Without it a prompt
+under `npm run` (Nuxt 4's telemetry question) drew and took no keys. `sh` and the watch
+supervisor forward keys themselves and pass `vvRelayStdin: false`; a new program that does
+the same must pass it too, or the child reads every key twice.
+
+**Enter is `\r` until the reader says otherwise.** The one piece of a line discipline that
+exists here is ICRNL, and it runs in the READING process (`icrnl` in `runtime/index.js`,
+both the flowing stream and `__ocReadStdin`): cooked gets `\n`, `setRawMode(true)` gets
+`\r`. Readline calls `\r` `return` and `\n` `enter`, and prompt libraries submit on
+`return` only, so a forwarder that translates breaks every raw-mode prompt below it: clack's
+yes/no flipped its answer on each Enter and never submitted. Anything that forwards
+keystrokes (`sh`, the watch supervisor, the `inherit` relay) passes bytes through untouched;
+`sh -c` and the supervisor put themselves in raw mode for that reason.
+
 ### Interactive stdin is event-driven, delivered off the SAB
 `process.stdin` is a real flowing **TTY Readable** (isTTY, setRawMode), NOT a
 blocking `read()` syscall. Keystrokes arrive from the host as a kernel→worker

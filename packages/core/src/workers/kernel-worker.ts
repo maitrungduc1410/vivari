@@ -19,6 +19,7 @@
 
 import { formatAbsentManifest } from "../../manifest-report.js";
 import { newProgress, onFetch, onOutput, idleClear, stallVerdict, shouldReportStallFor, stallReportChunk } from "../../terminal-feedback.js";
+import { previewRoleFor } from "../../preview-port.js";
 import { Kernel } from "../../../kernel-host/kernel.js";
 import { redactRelayUrl } from "../../../kernel-host/net-relay.js";
 import { createKernelFs } from "../../../kernel-host/kernel-fs.js";
@@ -500,8 +501,16 @@ function registerProject(dir, manifest, title) {
     serving: prev ? prev.serving : false,
     pending: prev ? prev.pending : false,
     port: manifest.port,
+    // The port the template SAYS its app is on. `port` above is overwritten by
+    // every listen; this one is what the primary preview waits for.
+    declaredPort: manifest.port,
   });
 }
+
+// How long a single-server project waits for its declared port before settling
+// for another one it bound. A dev server that moved off a busy port (Vite trying
+// 5174) still gets a preview, a few seconds late.
+const DECLARED_PORT_GRACE_MS = 15000;
 
 // Drive the preview once a created project's dev server actually answers — the
 // generic sibling of announceDemoReady (which is bound to the fixed DEMOS ports).
@@ -1824,6 +1833,10 @@ async function boot() {
         if (p) {
           p.serving = false;
           p.pending = false;
+          if (p.fallbackTimer) {
+            clearTimeout(p.fallbackTimer);
+            p.fallbackTimer = null;
+          }
           // Drop every port this project surfaced so a re-run re-announces them
           // (and each server's tab reopens) instead of being treated as restarts.
           if (p.ports) {
@@ -1867,11 +1880,29 @@ async function boot() {
       } else {
         p.ports.add(port);
         p.port = port;
-        if (!p.serving && !p.pending) {
+        const role = previewRoleFor(p, port);
+        if (role === "wait") {
+          // Not the port the template declared (see preview-port.js). Fall back to
+          // another port this project bound only if the declared one never comes.
+          if (!p.fallbackTimer) {
+            p.fallbackTimer = setTimeout(() => {
+              p.fallbackTimer = null;
+              if (p.serving || p.pending || !p.ports) return;
+              const alt = [...p.ports].find((pt) => listening.has(pt));
+              if (alt == null) return;
+              p.pending = true;
+              announceProjectReady(pdir, alt);
+            }, DECLARED_PORT_GRACE_MS);
+          }
+        } else if (role === "primary") {
           // First server of this project → primary preview (opens folder + entry).
+          if (p.fallbackTimer) {
+            clearTimeout(p.fallbackTimer);
+            p.fallbackTimer = null;
+          }
           p.pending = true;
           announceProjectReady(pdir, port);
-        } else if (p.multiPreview) {
+        } else if (role === "extra") {
           // A template that INTENTIONALLY runs multiple user-facing servers (e.g.
           // a backend API alongside the frontend) → open an ADDITIONAL preview
           // tab per extra server. Opt-in only (manifest.multiPreview).

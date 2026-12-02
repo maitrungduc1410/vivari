@@ -136,6 +136,8 @@ function createWatcher(config) {
       cwd: process.cwd(),
       env: process.env,
       stdio: ['inherit', 'pipe', 'pipe'],
+      // The relay below forwards keystrokes to whichever child is current.
+      vvRelayStdin: false,
     });
     const mine = child;
     child.stdout.on('data', (d) => process.stdout.write(d));
@@ -291,6 +293,8 @@ function createWatcher(config) {
   // the only programs entitled to it, because they are the ones standing in for the
   // kernel's fd table.
   try {
+    // A forwarder, so raw: the child applies its own line discipline to Enter.
+    if (process.stdin.isTTY && process.stdin.setRawMode) process.stdin.setRawMode(true);
     process.stdin.on('data', (d) => {
       const sink = child && (child.stdin || child._vvStdin);
       if (sink && sink.write) {

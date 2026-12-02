@@ -952,12 +952,44 @@ export function createRuntime({
   // Queue + drain: dispatchStdin (called from the worker's onmessage, off-turn)
   // enqueues; drainStdin (a loop turn) pushes into the Readable so 'data' fires in
   // a controlled turn. A null chunk is stdin EOF (Ctrl+D / closed terminal).
+  //
+  // The terminal's line discipline lives here, the one part of it that matters:
+  // ICRNL. A terminal sends Enter as \r, and a tty in cooked mode hands a reader
+  // \n; in raw mode the reader gets \r. Readline names the two keys differently
+  // (\r is `return`, \n is `enter`), and prompt libraries submit on `return`
+  // alone, so a raw-mode prompt handed \n read every Enter as a cursor key: clack's
+  // yes/no question flipped its answer and never submitted. This used to be done by
+  // `sh` for every byte it forwarded, which is right for a line reader and wrong
+  // for a raw one; the reader is the only one who knows which it is.
+  const icrnl = (buf) => {
+    if (!stdin.isTTY || stdin.isRaw || buf.indexOf(13) === -1) return buf;
+    const out = Buffer.from(buf);
+    for (let i = 0; i < out.length; i++) if (out[i] === 13) out[i] = 10;
+    return out;
+  };
+  // A child spawned with fd 0 'inherit' reads the terminal before we do, as it
+  // would by sharing the descriptor (child_process.js relayInheritedStdin). It
+  // taps the bytes as they arrive, untranslated, since its own line discipline
+  // decides about \r; while a tap is attached the bytes are its, not ours.
+  const rawTaps = new Set();
+  stdin._vvTapRaw = (fn) => {
+    rawTaps.add(fn);
+    return () => rawTaps.delete(fn);
+  };
   const stdinQueue = [];
   drainStdin = () => {
     while (stdinQueue.length) {
       const chunk = stdinQueue.shift();
-      if (chunk === null) stdin.push(null);
-      else stdin.push(typeof chunk === "string" ? Buffer.from(chunk, "utf8") : Buffer.from(chunk));
+      if (chunk === null) {
+        stdin.push(null);
+        continue;
+      }
+      const buf = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : Buffer.from(chunk);
+      if (rawTaps.size) {
+        for (const tap of [...rawTaps]) tap(buf);
+        continue;
+      }
+      stdin.push(icrnl(buf));
     }
   };
   dispatchStdin = (msg) => {
@@ -1682,8 +1714,11 @@ export function createRuntime({
   globalThis.__ocReadStdin = () => {
     const bytes = syscalls.readStdin();
     // Zero bytes is end of input, as a read(2) of zero is. An empty line is not
-    // zero bytes: it is a newline.
-    return bytes && bytes.length ? new TextDecoder().decode(bytes) : null;
+    // zero bytes: it is a newline. A cooked terminal turns Enter's \r into \n here
+    // too (see icrnl above).
+    if (!bytes || !bytes.length) return null;
+    const text = new TextDecoder().decode(bytes);
+    return process.stdin && process.stdin.isTTY && !process.stdin.isRaw ? text.replace(/\r/g, "\n") : text;
   };
 
   // "I took that signal, dealt with it, and I am staying." Stands the force-kill

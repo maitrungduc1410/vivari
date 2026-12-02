@@ -345,6 +345,34 @@ export function createChildProcess({ sys, process, Buffer, EventEmitter, Readabl
     return fd0 == null || fd0 === "pipe" || fd0 === "overlapped";
   }
 
+  // On a real machine a child given fd 0 by 'inherit' reads the SAME terminal as
+  // its parent, so a key typed while it runs reaches it with nobody passing it on.
+  // Here 'inherit' sets the child's isTTY and nothing else: keystrokes arrive at
+  // whichever process is the shell's foreground job, and that is often the parent.
+  // `npm run dev` is the case that broke: npm spawns the script with
+  // stdio:'inherit', the keys stopped at npm, and Nuxt's telemetry question (or any
+  // prompt) sat there unanswerable. So while such a child runs, what arrives on our
+  // stdin is handed to its fd 0.
+  //
+  // Only with a terminal: without one, 'inherit' means the child reads what we
+  // read, and copying a pipe's bytes would deliver them twice. And not for the
+  // callers that already do this themselves, standing in for the kernel's fd
+  // table: `sh` and the watch supervisor pass `vvRelayStdin: false`.
+  function relayInheritedStdin(cp, opts) {
+    const fd0 = Array.isArray(opts.stdio) ? opts.stdio[0] : opts.stdio;
+    if (fd0 !== "inherit" || opts.vvRelayStdin === false || !process.stdin.isTTY) return;
+    if (typeof process.stdin._vvTapRaw !== "function") return;
+    // The raw bytes, before our own line discipline: the child decides about \r by
+    // its own raw mode, so a raw-mode prompt under a cooked parent still sees Enter
+    // as `return`.
+    const off = process.stdin._vvTapRaw((buf) => {
+      try {
+        cp._vvStdin.write(buf);
+      } catch {}
+    });
+    cp.once("exit", off);
+  }
+
   function spawn(command, args, opts) {
     const n = normalizeArgs(command, args, opts);
     const sh = withShell(n.command, n.args, n.opts);
@@ -396,6 +424,7 @@ export function createChildProcess({ sys, process, Buffer, EventEmitter, Readabl
     const inheritErr = stdio === "inherit" || (Array.isArray(stdio) && stdio[2] === "inherit");
     if (inheritOut) cp.stdout.on("data", (d) => process.stdout.write(d));
     if (inheritErr) cp.stderr.on("data", (d) => process.stderr.write(d));
+    relayInheritedStdin(cp, n.opts);
     process.nextTick(() => cp.emit("spawn"));
     return cp;
   }

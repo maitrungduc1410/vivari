@@ -7620,7 +7620,13 @@ app.listen(PORT, () => console.log('[api] listening on :' + PORT));
 // Phase 2 — meta-frameworks (experimental until each has a green headless spike)
 // ═══════════════════════════════════════════════════════════════════════════
 
-// ── Nuxt 3 ───────────────────────────────────────────────────────────────────
+// ── Nuxt ─────────────────────────────────────────────────────────────────────
+// Nuxt 4 on Vite 8 (rolldown) and the latest Vue. The layout is Nuxt 4's: source
+// under app/, config at the root. rolldown 1.3 lists its wasm32 binding as an
+// optional dependency again, so npm installs it on its own here; the template
+// does not need to declare it the way the Vite 8 templates pinned to rolldown 1.2
+// do (see AGENTS.md, "A Vite 8 template must DECLARE …"). Gated by
+// scripts/spike-nuxt.mjs (render, Vite client, HMR) and the lock corpus gate.
 function nuxtTemplate(): TemplateDef {
   return {
     manifest: {
@@ -7630,15 +7636,14 @@ function nuxtTemplate(): TemplateDef {
       category: "Fullstack",
       name: "Nuxt",
       language: "TypeScript",
-      description: "Nuxt 3 — Vue meta-framework (Vite + Nitro dev server)",
+      description: "Nuxt 4 — Vue meta-framework (Vite 8 + Nitro dev server)",
       port: 3000,
       openPath: "/",
-      entry: "app.vue",
+      entry: "app/app.vue",
       hmr: true,
       reload: false,
       install: "npm install",
       dev: "npm run dev",
-      experimental: true,
       // Nuxt spins up a background telemetry reporter that buffers events in the
       // dev-server process; disabling it drops that retained state (and a bit of
       // work) with no effect on the app.
@@ -7655,23 +7660,27 @@ function nuxtTemplate(): TemplateDef {
     "generate": "nuxt generate",
     "preview": "nuxt preview"
   },
-  "devDependencies": { "nuxt": "^3.14.0", "vue": "^3.5.0" }
+  "dependencies": {
+    "nuxt": "^4.7.1",
+    "vue": "^3.5.46",
+    "vue-router": "^5.5.3"
+  }
 }
 `,
       "nuxt.config.ts": `export default defineNuxtConfig({
+  compatibilityDate: '2026-12-01',
   devtools: { enabled: false },
 })
 `,
-      "app.vue": `<template>
+      "app/app.vue": `<template>
   <div class="page">
-    <h1>Nuxt 3 on Vivari</h1>
-    <p>Edit <code>app.vue</code> and save — HMR is live.</p>
+    <h1>Nuxt 4 on Vivari</h1>
+    <p>Edit <code>app/app.vue</code> and save — HMR is live.</p>
     <button @click="count++">count is {{ count }}</button>
   </div>
 </template>
 
-<script setup>
-import { ref } from 'vue'
+<script setup lang="ts">
 const count = ref(0)
 </script>
 

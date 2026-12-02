@@ -140,6 +140,10 @@ const SPIKES = [
   // and a manifest nobody writes is caught and read as "feature off". No kernel,
   // no Wasm, so it runs in the earliest gate.
   { name: "install-latency", file: "spike-install-latency.mjs", net: false, timeout: 60000 },
+  // Which listening port a project's preview opens on. Nuxt 4.7 binds a throwaway
+  // ephemeral port before :3000, and taking the first listen showed a page that
+  // never hydrated. Pure decision, Wasm-free.
+  { name: "preview-port", file: "spike-preview-port.mjs", net: false, timeout: 60000 },
   // The OPFS mirror must not lose a delete to the write of the same path that
   // follows it while the drain is busy (old children came back after reload).
   // Drives the real opfs-persistence.js against an in-memory OPFS — no kernel, no
@@ -541,6 +545,9 @@ const SPIKES = [
   // Astro dev server — Vite + @astrojs/compiler (Go/wasm) + esbuild; exercises the full
   // loader stack (live-binding fallback, globalThis.fs pre-seat, re-export getters). Heavy.
   { name: "astro", file: "spike-astro.mjs", net: true, timeout: 600000 },
+  // The shipped Nuxt template (Nuxt 4, Vite 8): renders, serves the Vite client,
+  // and pushes a js-update over the HMR socket on save. Its graduation gate.
+  { name: "nuxt", file: "spike-nuxt.mjs", net: true, vendor: VENDORS.locks, timeout: 600000 },
   // Python: the WSGI/ASGI bridge + the seven Python templates, driven against real
   // Pyodide. Kernel-free by necessity (bootPyodide can't be reached from Node —
   // see the header of the spike), so it proves Python semantics and protocol

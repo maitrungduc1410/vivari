@@ -795,6 +795,8 @@ function runSimple(tokens) {
       cwd: process.cwd(),
       env: envWith(assign),
       stdio: ['inherit', 'inherit', 'inherit'],
+      // We forward keystrokes to the job ourselves (inheritStdin, the line editor).
+      vvRelayStdin: false,
     });
     currentChild = child;
     currentKill = (sig) => { try { child.kill(sig); } catch (e) {} };
@@ -840,6 +842,9 @@ const shStdin = { chunks: [], ended: false, sink: null };
 // it is standing in for the kernel's fd table.
 const fd0 = (child) => (child && (child.stdin || child._vvStdin)) || null;
 if (script) {
+  // A forwarder, not a reader: take the terminal's bytes raw and let whoever reads
+  // them apply the line discipline (see icrnl in runtime/index.js).
+  if (process.stdin.isTTY && process.stdin.setRawMode) process.stdin.setRawMode(true);
   process.stdin.on('data', (c) => {
     const buf = typeof c === 'string' ? Buffer.from(c) : c;
     const sink = fd0(shStdin.sink);
@@ -900,6 +905,7 @@ function runPipeline(stages) {
         cwd: process.cwd(),
         env: envWith(assign),
         stdio: [stdin, 'pipe', 'pipe'],
+        vvRelayStdin: false,
       });
     });
     // Interactive stdin goes to the FIRST stage (it reads the terminal); Ctrl+C
@@ -1159,11 +1165,12 @@ function runInteractive() {
   process.stdin.on('data', (buf) => {
     const s = typeof buf === 'string' ? buf : buf.toString('utf8');
     // A foreground job owns stdin: Ctrl+C interrupts it (SIGINT to every stage of
-    // a pipeline); otherwise pass keystrokes straight through to the first stage
-    // (Enter as newline), no line-edit/echo — the program drives the display.
+    // a pipeline); otherwise pass keystrokes straight through to the first stage,
+    // byte for byte, no line-edit/echo: the program drives the display, and its own
+    // runtime turns Enter's \\r into \\n unless it asked for raw mode.
     if (currentChild) {
       if (s.indexOf('\\x03') !== -1) { if (currentKill) currentKill('SIGINT'); else { try { currentChild.kill('SIGINT'); } catch (e) {} } }
-      else { const sink = fd0(currentChild); if (sink) { try { sink.write(s.replace(/\\r/g, '\\n')); } catch (e) {} } }
+      else { const sink = fd0(currentChild); if (sink) { try { sink.write(buf); } catch (e) {} } }
       return;
     }
     for (let i = 0; i < s.length; i++) {

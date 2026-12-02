@@ -317,11 +317,11 @@ jobs:
       # instead of one: a spike per template would have been ~50 near-identical
       # files, so this is one spike driven over the list. It installs and checks
       # the tree is usable rather than booting a server — the step below is what
-      # boots servers, for the eight frameworks it names.
+      # boots servers, for the nine frameworks it names.
       - name: every shipped lockfile must install into a usable tree
         run: node scripts/run-spikes.mjs --net template-locks$
       - name: framework templates must start their dev server
-        run: node scripts/run-spikes.mjs --net react$ preact$ lit$ solid$ vue$ svelte$ qwik$ ember$
+        run: node scripts/run-spikes.mjs --net react$ preact$ lit$ solid$ vue$ svelte$ qwik$ ember$ nuxt$
       # The two the step above used to pick up by accident, kept blocking on purpose.
       # Anchoring `lit` would otherwise have moved them to spikes-net alone, which is
       # `continue-on-error: true` — so a broken in-VM database would have stopped being
