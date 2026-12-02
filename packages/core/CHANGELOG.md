@@ -3,6 +3,14 @@
 From 1.1.0 on, entries are generated from [changesets](https://github.com/changesets/changesets).
 `@vivari/core` and `@vivari/react` are released together under the same version.
 
+## 1.3.10
+
+### Patch Changes
+
+- [`f8d22b8`](https://github.com/maitrungduc1410/vivari/commit/f8d22b80255efac0e0cc1c9967c893ac4b6efc06) Thanks [@maitrungduc1410](https://github.com/maitrungduc1410)! - A project's preview opens on the port its template declares rather than on the first port its dev server binds. Nuxt 4.7 listens on an ephemeral port before `:3000` and its Nitro worker later serves SSR alone on that number, so the preview showed a page that rendered and never hydrated: no HMR, and buttons did nothing. Other ports wait for the declared one, with a fallback after 15 s for a server that moved off it. Multi-preview templates are unchanged.
+
+- [`f8d22b8`](https://github.com/maitrungduc1410/vivari/commit/f8d22b80255efac0e0cc1c9967c893ac4b6efc06) Thanks [@maitrungduc1410](https://github.com/maitrungduc1410)! - Prompts under `npm run` work. `tty.ReadStream` and `tty.WriteStream` are real streams now, as in Node: they were plain objects, so `@clack/core`'s prompt (under consola, which Nuxt 4 uses to ask about telemetry) failed on `dest.on is not a function` when it piped stdin into `new tty.WriteStream(0)`, and every request to `nuxt dev` answered 500. And a child spawned with `stdio: 'inherit'` now receives the keys its parent's terminal gets while it runs, as it would by sharing fd 0: under `npm run dev` the keys stopped at npm and the prompt could not be answered. `npx` and the `pip`/`pytest` wrappers had the same gap. Enter reaches a raw-mode reader as `\r` (readline's `return`) and a cooked one as `\n`: the shell used to turn every `\r` into `\n`, so a yes/no prompt read Enter as a cursor key, flipped its answer and never submitted.
+
 ## 1.3.9
 
 ### Patch Changes
