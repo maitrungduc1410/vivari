@@ -270,6 +270,24 @@ console.log("\n== a frame the app opens at a root path goes to the app's own tab
   ok(sw.peek("frameKernel.has('panel-X')") === false, "with the same preview URL in both tabs, no guess is recorded");
 }
 
+console.log("\n== a window that hosts no kernel does not serve its own requests ==");
+{
+  // A preview popped out into its own tab, whose app's router (base `/`) rewrote the
+  // tab's URL to the bare path: its client URL is outside /preview/, so it passes for a
+  // kernel window. A navigation it starts back into the preview names it as clientId,
+  // and was posted to it ("Preview timed out" in a browser, where it answers nothing).
+  // Here it answers with its name, so the check reads who was asked.
+  const sw = loadSw();
+  sw.kernel("popped"); // never announces vv-kernel-host
+  const a = sw.kernel("tab-A");
+  await sw.message(a, { type: "vv-kernel-host", token: "aaaaaa" });
+  const back = await sw.request({ url: "/preview/3000/about", mode: "navigate", clientId: "popped", resultingClientId: "popped-2" });
+  ok(servedBy(back) === "tab-A", `the popped-out tab's navigation is served by the kernel's tab (${servedBy(back)})`);
+  // The kernel's own tab still serves the requests it starts.
+  const own = await sw.request({ url: "/preview/3000/", clientId: "tab-A" });
+  ok(servedBy(own) === "tab-A", `the kernel's tab still serves its own requests (${servedBy(own)})`);
+}
+
 console.log("\n== routing maps forget clients that are gone ==");
 {
   const sw = loadSw();
