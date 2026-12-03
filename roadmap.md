@@ -12248,3 +12248,21 @@ one. A spike has no browser, so it requests `/_nuxt/app.vue` itself first: Vite 
 updates for modules a client has loaded, and without it a save produced only a `file-changed`
 event.
 
+### A Service Worker restart no longer forgets the kernel hosts (follow-up to #64)
+
+#64 made a requesting window count as its own kernel only once it has announced
+`vv-kernel-host`, so a popped-out preview whose app rewrote its URL to `/` is no longer sent
+its own navigation. That rule read `kernelHostIds`, which lived in memory, and the bridge
+announces only at boot, on `controllerchange` and before a preview loads. Chrome stops an idle
+SW after about 30 s, so a pop-out reloaded after a pause met an SW with an empty set, the old
+heuristic picked the tab itself, and it timed out again: reproduced in `spike-sw-multitab.mjs`
+by a fresh SW over the same windows, which routed the navigation to `popped`.
+
+The set is now stored in the SW's `vv-config` cache next to keep-prefix, the DevTools toggle
+and the isolation policy, merged into memory once per SW lifetime before anything routes
+(`resolveKernelSink` and the pop-out ws/SSE path), and rewritten on each announcement and when
+pruning drops a closed tab. Client ids outlive the SW, so a stored id still names the same
+window. The spike models the restart with two `loadSw()` sharing one cache store: the pop-out
+is served by the kernel's tab after a restart (red without the change), and a host remembered
+from a tab that has since closed is pruned rather than routed to.
+

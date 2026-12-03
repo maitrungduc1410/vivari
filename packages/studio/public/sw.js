@@ -29,9 +29,11 @@ const WILDCARD_MODE = WILDCARD_PORT > 0;
 // request to one of these — NOT simply the top-level window — because Vivari can
 // run inside an iframe (e.g. the docs /embed/ playground). There the top-level
 // window is the host doc, which has no kernel; posting the request to it would
-// hang. In-memory only: if the SW is revived and this is empty, handlePreview
-// falls back to the top-level heuristic (and the host re-announces on each
-// server `listen`, i.e. right before a preview loads).
+// hang. Persisted (see loadKernelHosts): Chrome stops an idle SW after about 30 s, and a
+// revived SW that had forgotten the hosts fell back to the top-level heuristic, which
+// takes a popped-out preview whose app rewrote its URL to `/` for a kernel window and
+// sends its requests back to itself ("Preview timed out"). Client ids outlive the SW,
+// so a remembered id still names the same tab; ids of closed tabs are pruned.
 const kernelHostIds = new Set();
 
 // Which kernel a preview FRAME belongs to, by the frame's client id. More than one
@@ -194,6 +196,24 @@ async function writeConfig(key, value) {
   }
 }
 
+// The kernel hosts as of the last announcement or prune, merged into the live set once
+// per SW lifetime. Awaited before anything reads kernelHostIds to route a request.
+const KERNEL_HOSTS_KEY = "https://vv.config/kernel-hosts";
+let kernelHostsLoaded = null;
+function loadKernelHosts() {
+  if (!kernelHostsLoaded) {
+    kernelHostsLoaded = readConfig(KERNEL_HOSTS_KEY, []).then((ids) => {
+      if (Array.isArray(ids)) for (const id of ids) if (typeof id === "string" && id) kernelHostIds.add(id);
+    });
+  }
+  return kernelHostsLoaded;
+}
+// Written after the load, so a revived SW's first announcement adds to what it
+// remembered instead of replacing it.
+function persistKernelHosts() {
+  return loadKernelHosts().then(() => writeConfig(KERNEL_HOSTS_KEY, [...kernelHostIds]));
+}
+
 function loadIsolationPolicy() {
   if (!isolationPolicy) isolationPolicy = readConfig(ISOLATION_POLICY_KEY, null);
   return isolationPolicy;
@@ -279,7 +299,10 @@ function forwardOutboundFrame(d, sourceClientId) {
     kernelPort.postMessage(d);
     return Promise.resolve();
   }
-  return self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
+  return Promise.all([
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }),
+    loadKernelHosts(),
+  ]).then(([clients]) => {
     const ownerId = sourceClientId ? frameKernel.get(sourceClientId) : null;
     const k = ownerId ? clients.find((c) => c.id === ownerId) : pickKernelClient(clients);
     if (k) k.postMessage(d);
@@ -319,6 +342,7 @@ self.addEventListener("message", (event) => {
     if (event.source && event.source.id) {
       kernelHostIds.add(event.source.id);
       if (typeof d.token === "string" && d.token) kernelByToken.set(d.token, event.source.id);
+      event.waitUntil(persistKernelHosts());
     }
     learnIsolationPolicy(event.source && event.source.url, d.documentIsolationPolicy, (p) =>
       event.waitUntil(p),
@@ -389,6 +413,7 @@ async function resolveKernelSink(event, hintKernelId) {
       return { post: (m, t) => kernelPort.postMessage(m, t || []), cross: true, clientId: null };
     return null;
   }
+  await loadKernelHosts();
   pruneRouting(clients);
   // The kernel this request belongs to: the one its URL named (hintKernelId), else the
   // frame's owner if a navigation recorded one, else the window the request names,
@@ -399,6 +424,8 @@ async function resolveKernelSink(event, hintKernelId) {
   // any is: a preview tab whose app rewrote its URL to the bare path (a router with base
   // `/`) has a creation URL outside /preview/, so it passed isKernelWindow, and its own
   // navigation back into the preview was sent to it and timed out ("Preview timed out").
+  // The set survives an SW restart (loadKernelHosts above), so this holds after the tab
+  // sat idle too.
   const owner = ownerId
     ? clients.find((c) => c.id === ownerId && isKernelWindow(c) && (ownerId !== requester || !kernelHostIds.size || kernelHostIds.has(c.id)))
     : null;
@@ -428,7 +455,13 @@ function pruneRouting(clients, now = Date.now()) {
   }
   for (const [token, kernel] of kernelByToken) if (!live.has(kernel)) kernelByToken.delete(token);
   for (const id of keepPrefixByClient.keys()) if (!live.has(id)) keepPrefixByClient.delete(id);
-  for (const id of kernelHostIds) if (!live.has(id)) kernelHostIds.delete(id);
+  let hostGone = false;
+  for (const id of kernelHostIds)
+    if (!live.has(id)) {
+      kernelHostIds.delete(id);
+      hostGone = true;
+    }
+  if (hostGone) persistKernelHosts();
 }
 
 // The window that hosts the kernel — a non-preview, non-DevTools, non-bridge

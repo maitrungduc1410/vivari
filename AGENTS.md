@@ -1795,6 +1795,13 @@ clean URL (the redirect keeps `resultingClientId`, measured). Rules:
 - **The SW strips the token before the app or the VM sees it.** If you add a code path
   that reads a preview URL (address bar sync, DevTools target matching), drop
   `__vv_kernel` there too; `syncTabLocation` does.
+- **The SW's idea of which windows host a kernel survives a restart.** A requesting window
+  counts as its own kernel only once it has announced `vv-kernel-host` (#64): a pop-out
+  whose app rewrote its URL to `/` otherwise looks like one and is sent its own requests.
+  Chrome stops an idle SW after ~30 s, so `kernelHostIds` is persisted with the other
+  `vv-config` entries (`loadKernelHosts`, awaited before routing) and pruned against live
+  clients. Client ids outlive the SW, which is what makes a stored id mean anything.
+  `spike-sw-multitab.mjs` models the restart with two `loadSw()` over one cache store.
 - **Node cannot tell you what `clientId` a browser sends.** `spike-sw-multitab.mjs` feeds
   the SW the values Chrome was measured to send; if a browser changes them, only a real
   browser shows it. The probe that measured them is a page with a logging SW and two

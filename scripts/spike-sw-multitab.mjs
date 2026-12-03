@@ -37,8 +37,18 @@ const ok = (cond, msg) => {
 };
 
 // One SW instance plus the window clients it can see.
-function loadSw() {
-  const emptyCache = { match: async () => undefined, put: async () => {}, keys: async () => [], delete: async () => true };
+// `store` (a Map) stands in for Cache Storage, which outlives the SW: hand the same
+// one to a second loadSw() to model Chrome stopping an idle SW and starting a new one.
+function loadSw({ store = null } = {}) {
+  const keyOf = (k) => String((k && k.url) || k);
+  const emptyCache = store
+    ? {
+        match: async (k) => (store.has(keyOf(k)) ? new Response(store.get(keyOf(k))) : undefined),
+        put: async (k, res) => void store.set(keyOf(k), await res.text()),
+        keys: async () => [],
+        delete: async (k) => store.delete(keyOf(k)),
+      }
+    : { match: async () => undefined, put: async () => {}, keys: async () => [], delete: async () => true };
   const listeners = {};
   const clients = [];
   const ctx = {
@@ -286,6 +296,31 @@ console.log("\n== a window that hosts no kernel does not serve its own requests 
   // The kernel's own tab still serves the requests it starts.
   const own = await sw.request({ url: "/preview/3000/", clientId: "tab-A" });
   ok(servedBy(own) === "tab-A", `the kernel's tab still serves its own requests (${servedBy(own)})`);
+}
+
+console.log("\n== ...and still after the Service Worker was stopped and started again ==");
+{
+  // Chrome stops an idle SW after about 30 s, and the bridge re-announces only at boot,
+  // on controllerchange and before a preview loads. A popped-out tab reloaded after a
+  // pause meets a new SW that heard no announcement, and with the kernel hosts kept
+  // only in memory it fell back to the top-level heuristic, which picked the tab itself.
+  const store = new Map();
+  const before = loadSw({ store });
+  before.kernel("popped");
+  const a = before.kernel("tab-A");
+  await before.message(a, { type: "vv-kernel-host", token: "aaaaaa" });
+  const after = loadSw({ store }); // the same windows, a new SW that heard nothing
+  after.kernel("popped");
+  after.kernel("tab-A");
+  const back = await after.request({ url: "/preview/3000/about", mode: "navigate", clientId: "popped", resultingClientId: "popped-3" });
+  ok(servedBy(back) === "tab-A", `the popped-out tab's navigation is served by the kernel's tab after a restart (${servedBy(back)})`);
+  // The revived SW must not keep routing to a tab that has closed since.
+  const gone = loadSw({ store });
+  gone.kernel("popped");
+  gone.kernel("tab-B");
+  const nav = await gone.request({ url: "/preview/3000/", mode: "navigate", clientId: "tab-B" });
+  ok(servedBy(nav) === "tab-B", `a host remembered from a closed tab is dropped, and the live one serves (${servedBy(nav)})`);
+  ok(!JSON.parse(store.get("https://vv.config/kernel-hosts") || "[]").includes("tab-A"), "…and the closed tab is pruned from what is remembered");
 }
 
 console.log("\n== routing maps forget clients that are gone ==");
