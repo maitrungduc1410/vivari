@@ -3,6 +3,14 @@
 From 1.1.0 on, entries are generated from [changesets](https://github.com/changesets/changesets).
 `@vivari/core` and `@vivari/react` are released together under the same version.
 
+## 1.3.11
+
+### Patch Changes
+
+- [`e23177d`](https://github.com/maitrungduc1410/vivari/commit/e23177d8ea41499430d7115cb56177b57917fa61) Thanks [@maitrungduc1410](https://github.com/maitrungduc1410)! - The Service Worker remembers which windows host a kernel across a restart. Chrome stops an idle Service Worker after about 30 seconds, and the restarted one had forgotten every kernel host, so a popped-out preview whose app had rewritten its URL to `/` was again taken for one: reloading it after a pause sent its requests to itself and answered "Preview timed out". The hosts are now stored with the Service Worker's other settings, and a remembered window that has since closed is dropped.
+
+- [#64](https://github.com/maitrungduc1410/vivari/pull/64) [`ca23a90`](https://github.com/maitrungduc1410/vivari/commit/ca23a90fb0abcecd083fcfe30c28b1e187c3edb7) Thanks [@atinux](https://github.com/atinux)! - A preview request started by a window that hosts no kernel now goes to the window that does. A popped-out preview whose app rewrote its URL to the bare path (a router with base `/`) passed for a kernel window, so a navigation it started back into `/preview/<port>/` was sent to itself and answered "Preview timed out".
+
 ## 1.3.10
 
 ### Patch Changes
