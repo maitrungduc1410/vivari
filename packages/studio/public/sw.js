@@ -395,7 +395,13 @@ async function resolveKernelSink(event, hintKernelId) {
   // accepted only when it can host a kernel.
   const requester = (event && (event.clientId || event.resultingClientId)) || "";
   const ownerId = hintKernelId || (requester && frameKernel.get(requester)) || requester;
-  const owner = ownerId ? clients.find((c) => c.id === ownerId && isKernelWindow(c)) : null;
+  // The requesting window itself counts only once it is known to host a kernel, when
+  // any is: a preview tab whose app rewrote its URL to the bare path (a router with base
+  // `/`) has a creation URL outside /preview/, so it passed isKernelWindow, and its own
+  // navigation back into the preview was sent to it and timed out ("Preview timed out").
+  const owner = ownerId
+    ? clients.find((c) => c.id === ownerId && isKernelWindow(c) && (ownerId !== requester || !kernelHostIds.size || kernelHostIds.has(c.id)))
+    : null;
   const client = owner || pickKernelClient(clients);
   return client
     ? { post: (m, t) => client.postMessage(m, t || []), cross: false, clientId: client.id }
