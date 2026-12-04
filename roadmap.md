@@ -12266,3 +12266,34 @@ window. The spike models the restart with two `loadSw()` sharing one cache store
 is served by the kernel's tab after a restart (red without the change), and a host remembered
 from a tab that has since closed is pruned rather than routed to.
 
+### sharp's wasm32 build runs (@nuxt/image's IPX)
+
+`@img/sharp-wasm32` is libvips compiled with Emscripten, pthreads included, and loaded
+through emnapi. Three things it reads off the runtime before it does any work were not there:
+
+- **`process.report`** did not exist. detect-libc's `familySync()` reads `/usr/bin/ldd` for
+  "GNU C Library" (the VM's stub prints Ubuntu's `ldd --version` first line, which has no
+  such text), then `getReport().header.glibcVersionRuntime`. It returned null, and sharp
+  built the platform name `linuxnull-wasm32`. `getReport()` now answers a Node-shaped report
+  whose header names glibc 2.35, the version the stub and `/etc/os-release` describe.
+- **fds 0-2** went to the VFS, whose fds start at 3: `fstatSync(0)` and `writeSync(2, …)` threw
+  `EBADF`. Emscripten's Node runtime stats all three while it sets up stdio, so the module
+  stopped before `onRuntimeInitialized`, `require()` returned the bare Module, and sharp threw
+  "sharp.libvipsVersion is not a function". The fs binding now stats them as a character
+  device (a terminal) or a pipe, and writes to 1 and 2 go to stdout and stderr.
+- **`randomFillSync` on a shared view.** Emscripten's `random_get` fills
+  `HEAPU8.subarray(…)` with `randomFillSync`; in a pthread build that memory is a
+  `SharedArrayBuffer`, which WebCrypto's `getRandomValues` refuses (Node's `randomFillSync`
+  accepts it, its `getRandomValues` refuses it too). Rust's `RandomState` failed to seed, and
+  resvg panicked ("panic in a function that cannot unwind") on every SVG. A shared view is
+  now filled through a scratch buffer.
+
+With those, sharp's pthreads run on the VM's worker_threads: a generated PNG, a resize to
+WebP and an SVG come out byte-for-byte as real Node's sharp-wasm32 makes them.
+
+Not here: pnpm 11 skips `@img/sharp-wasm32` and `@emnapi/runtime` on linux/wasm32 (they
+reach the tree through `@img/sharp-freebsd-wasm32`, rightly skipped, and
+`@img/sharp-webcontainers-wasm32`), outside the VM too; pnpm 12 installs them. npm does.
+
+Gates: `scripts/spike-wasm-addon-runtime.mjs` (offline, each read against real Node; 8 checks,
+all failing without the fixes) and `scripts/spike-sharp.mjs` (net tier, sharp end to end).

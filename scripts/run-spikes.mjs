@@ -324,6 +324,8 @@ const SPIKES = [
   // bridge (a writer waits for another process, a killed process's lock is released),
   // and four writers at once ending with every row and a clean integrity_check.
   { name: "node-sqlite-vm", file: "spike-node-sqlite-vm.mjs", net: false, needsWasm: true, timeout: 180000 },
+  // What an Emscripten addon (sharp's wasm32 build) reads off the runtime: process.report, fds 0-2, shared-memory randomness.
+  { name: "wasm-addon-runtime", file: "spike-wasm-addon-runtime.mjs", net: false, needsWasm: true, timeout: 120000 },
   { name: "fs-errors", file: "spike-fs-errors.mjs", net: false, needsWasm: true, timeout: 120000 },
   // The HOST fs surface against the 1 MiB shared window: `fs.writeFile` and
   // `fs.readFile` hand over whole files, unlike a process's syscalls, which are
@@ -521,6 +523,8 @@ const SPIKES = [
   // In-VM databases (WASM SQL engines). PGlite ships ~16 MB of WASM + data, so
   // its install + first-boot compile need a longer budget.
   { name: "sqlite", file: "spike-sqlite.mjs", net: true },
+  // sharp's wasm32 build (what @nuxt/image's IPX resizes with), pthreads included.
+  { name: "sharp", file: "spike-sharp.mjs", net: true, timeout: 600000 },
   { name: "pglite", file: "spike-pglite.mjs", net: true, timeout: 900000 },
   // Server-Sent Events over the vv-sse tunnel (streams past the buffered HTTP proxy).
   { name: "sse", file: "spike-sse.mjs", net: true },
