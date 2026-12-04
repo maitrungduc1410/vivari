@@ -521,6 +521,8 @@ const SPIKES = [
   // In-VM databases (WASM SQL engines). PGlite ships ~16 MB of WASM + data, so
   // its install + first-boot compile need a longer budget.
   { name: "sqlite", file: "spike-sqlite.mjs", net: true },
+  // @libsql/client's local file: database (and drizzle on it) on node:sqlite's SQLite.
+  { name: "libsql", file: "spike-libsql.mjs", net: true },
   { name: "pglite", file: "spike-pglite.mjs", net: true, timeout: 900000 },
   // Server-Sent Events over the vv-sse tunnel (streams past the buffered HTTP proxy).
   { name: "sse", file: "spike-sse.mjs", net: true },

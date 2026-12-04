@@ -1479,8 +1479,9 @@ by `scripts/spike-toolchain.mjs`:
   and its ~16 MB `pglite.wasm`+`pglite.data` load from `node_modules` via
   `__filename` → `new URL('./pglite.wasm', …)` → `fs.readFile`. Both instantiate
   through host `WebAssembly` (kept alive by `hostLiveness` while an async compile is
-  pending). libSQL is deliberately excluded — local mode is a native N-API addon and
-  the `/web` client is remote-only, so neither is a self-contained in-VM database.
+  pending). libSQL is not a template, but `@libsql/client`'s local mode runs: its
+  native addon has no wasm32 build, so `packages/runtime/libsql-patch.js` gives libsql
+  node:sqlite's SQLite instead (gated by `scripts/spike-libsql.mjs`).
 
 Together these let Angular's stock `@angular/build` (esbuild + Vite) run from an
 unmodified `ng new` project, benefit any esbuild/worker-pool tool (Vitest, tsup,
