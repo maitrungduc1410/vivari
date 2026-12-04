@@ -1709,11 +1709,13 @@ async function servePreview(event, port, route, explicitKeepPrefix, served = {})
   // request URLs, or framework redirects. Only when we STRIPPED that prefix:
   // keepPrefix apps already receive the full path, and a wildcard-root preview is
   // served at the origin root with no prefix (its source URL has no /preview/).
+  let forwardedPrefix = null;
   if (!keepPrefix) {
     const srcPath = new URL(event.request.url).pathname;
     const pIdx = srcPath.indexOf(PREVIEW_MARKER);
     if (pIdx !== -1) {
-      headers["x-forwarded-prefix"] = srcPath.slice(0, pIdx) + PREVIEW_MARKER + port;
+      forwardedPrefix = srcPath.slice(0, pIdx) + PREVIEW_MARKER + port;
+      headers["x-forwarded-prefix"] = forwardedPrefix;
     }
   }
 
@@ -1759,6 +1761,26 @@ async function servePreview(event, port, route, explicitKeepPrefix, served = {})
   // never framed, so nothing there relies on it. CSP's frame-ancestors forbids the same,
   // so it goes too, and the rest of the policy stays.
   respHeaders.delete("x-frame-options");
+  // A redirect to the guest's own root (`Location: /todos`, as h3's sendRedirect writes,
+  // or `http://localhost:3000/todos`) meant the guest's root, which in this preview is
+  // under the prefix the guest was not told about unless it reads x-forwarded-prefix.
+  // Followed as is, it left the preview: a navigation outside /preview/ is the embedding
+  // page's own, so the frame loaded a second copy of the studio. The fetch handler's
+  // root-path redirect cannot catch it, since a redirect keeps the referrer of the navigation that
+  // started it, the studio's when the studio set the frame's src.
+  const redirect = forwardedPrefix && resp.status >= 300 && resp.status < 400 ? respHeaders.get("location") : null;
+  if (redirect) {
+    const guest = new URL(path, `http://localhost:${port}`);
+    let to = null;
+    try {
+      to = new URL(redirect, guest);
+    } catch {}
+    const ownServer = to && /^https?:\/\//i.test(redirect) && (to.port || "80") === String(port) && ["localhost", "127.0.0.1", "[::1]"].includes(to.hostname);
+    const absolutePath = /^\/(?!\/)/.test(redirect);
+    if (to && (ownServer || absolutePath) && to.pathname !== forwardedPrefix && !to.pathname.startsWith(forwardedPrefix + "/")) {
+      respHeaders.set("location", forwardedPrefix + to.pathname + to.search + to.hash);
+    }
+  }
   const csp = respHeaders.get("content-security-policy");
   if (csp) {
     // Policies are comma-separated (two headers arrive joined), directives ;-separated.
