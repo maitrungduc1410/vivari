@@ -175,6 +175,43 @@ const native = { ReadableStream, WritableStream, performance };
 installWebGlobals(native);
 ok(native.ReadableStream === ReadableStream && native.WritableStream === WritableStream, "Node's own classes are left alone");
 
+// Request: a browser's drops the request headers the Fetch spec forbids (Cookie, Host, …),
+// which nuxt/server's useSession() read through a web Request, so no session survived a
+// request. The browser-like class strips them as a browser's request guard does.
+console.log("== Request keeps the headers a browser's forbids, against real Node ==");
+const FORBIDDEN = new Set(["cookie", "host", "origin", "referer", "content-length", "connection"]);
+class BrowserRequest extends Request {
+  constructor(input, init) {
+    super(input, init);
+    for (const name of [...super.headers.keys()]) if (FORBIDDEN.has(name)) super.headers.delete(name);
+  }
+}
+async function requests(R) {
+  const out = [];
+  const show = (r) => JSON.stringify([...r.headers].sort());
+  const a = new R("http://localhost:3000/api", { headers: { cookie: "sid=1", "x-a": "1", host: "localhost:3000" } });
+  out.push("init headers: " + show(a));
+  out.push("from a Request: " + show(new R(a)));
+  out.push("init replaces the Request's: " + show(new R(a, { headers: { referer: "http://localhost:3000/" } })));
+  out.push("clone: " + show(a.clone()));
+  const h = new Headers({ cookie: "sid=2" });
+  out.push("from a Headers, with a body: " + show(new R("http://localhost:3000/", { method: "POST", body: "x", headers: h })));
+  out.push("headers stay writable: " + (a.headers.set("cookie", "sid=3"), a.headers.get("cookie")));
+  out.push("body: " + (await new R("http://localhost:3000/", { method: "POST", body: "hi", headers: { cookie: "s=1" } }).text()));
+  return out;
+}
+const browserRequest = { Request: BrowserRequest, Headers };
+ok(new BrowserRequest("http://x/", { headers: { cookie: "a=1" } }).headers.get("cookie") === null, "control: the browser-like Request drops Cookie, as a browser's does");
+installWebGlobals(browserRequest);
+const nodeRequests = await requests(Request);
+const oursRequests = await requests(browserRequest.Request);
+for (let i = 0; i < nodeRequests.length; i++) ok(oursRequests[i] === nodeRequests[i], `${oursRequests[i]}${oursRequests[i] === nodeRequests[i] ? "" : `  (node: ${nodeRequests[i]})`}`);
+ok(new browserRequest.Request("http://x/") instanceof BrowserRequest && browserRequest.Request.name === "Request", "it is still the platform's Request, and keeps its name");
+ok(new BrowserRequest("http://x/") instanceof browserRequest.Request, "a Request the platform made is still instanceof Request (httpxy reads .url only off one)");
+const nodeGlobals = { Request, Headers };
+installWebGlobals(nodeGlobals);
+ok(nodeGlobals.Request === Request, "Node's own Request is left alone");
+
 // Known divergence: when does a readable with queued chunks count as closed?
 console.log("== known divergence: a readable closed with chunks still queued ==");
 async function closeTiming(RS) {

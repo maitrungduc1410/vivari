@@ -12266,3 +12266,24 @@ window. The spike models the restart with two `loadSw()` sharing one cache store
 is served by the kernel's tab after a restart (red without the change), and a host remembered
 from a tab that has since closed is pruned rather than routed to.
 
+### A process's `Request` keeps its forbidden headers: Nuxt sessions survive a request
+
+The `Request` a process sees is the Worker's, and a browser's request guard drops the
+headers the Fetch spec forbids a page to set (`Cookie`, `Host`, `Origin`, `Referer`,
+`Content-Length`, `Connection`, …) from any `Request` built with them; Node's keeps them.
+nuxt/server's portable event wraps the Node request in a web `Request`, and `getCookie()`
+and `useSession()` read the cookie off it. The kernel's cookie jar put the session cookie
+on every request, the Node request had it, and the web `Request` built from it did not, so
+nuxt-auth-utils' `setUserSession()` sealed a session no later request could read: a login
+lasted one response, then every page answered 401.
+
+`installWebGlobals()` replaces `Request`, where the platform drops `Cookie`, with the
+platform's own class plus the dropped headers put back as own `headers`, the shape
+fetch-loopback.js already gives a `Response` for `Set-Cookie`. A copy (`new Request(req)`)
+and `clone()` keep them too, and a `Request` the platform makes is still `instanceof Request`:
+without that, httpxy (Nuxt 5's dev proxy, through env-runner) took one for a URL string and
+every page answered "Cannot GET /". Under Node nothing changes.
+
+Gate: the Request block in `scripts/spike-web-globals.mjs`, on a browser-like `Request`
+that strips the forbidden headers, against real Node's: 10 cases, 6 of which fail without
+the fix.
