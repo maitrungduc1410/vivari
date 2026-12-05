@@ -964,7 +964,7 @@ async function tryFetchShippedSnapshot(key: string, pm: string): Promise<boolean
 // failure just falls back to a normal install.
 async function tryRestoreDeps(dir, pmHint) {
   try {
-    if (!kernelFsRef || !kernel) return false;
+    if (!depCacheOn || !kernelFsRef || !kernel) return false;
     const pm = pmName(pmHint);
     const key = await computeDepKey(dir, pm);
     if (!key) return false;
@@ -1000,7 +1000,7 @@ const snapshotInFlight = new Set();
 // install. Best-effort, and a no-op if a snapshot for the current lockfile
 // already exists (an unchanged re-install), so it never re-packs needlessly.
 async function maybeSnapshotDeps(dir, pmHint) {
-  if (snapshotInFlight.has(dir)) return;
+  if (!depCacheOn || snapshotInFlight.has(dir)) return;
   snapshotInFlight.add(dir);
   try {
     if (!kernelFsRef || !kernel) return;
@@ -1331,6 +1331,8 @@ let fsWorkerRef = null;
 // System Worker. On by default; a consumer sets it false only to trade memory
 // for a little less CPU.
 let vfsCompression = true;
+// The dependency cache (BootOptions.depCache). Off: no node_modules snapshot is saved or restored.
+let depCacheOn = true;
 // Optional network relay URL (BootOptions.netRelay), applied once the kernel exists.
 let netRelayUrl: string | null = null;
 
@@ -1477,6 +1479,8 @@ async function boot() {
   // it's in force as early as possible (the FS worker queues it until the VFS is
   // constructed). No-op on wasm builds that predate set_compression.
   fsWorker.postMessage({ type: "fs-set-compression", on: vfsCompression });
+  // Sent as early, for the same reason: the FS worker opens vv-depcache/ during its boot.
+  fsWorker.postMessage({ type: "fs-set-depcache", on: depCacheOn });
   let onKernelFsMessage = () => {};
   let fsFailed = (_err) => {};
   const fsReady = new Promise((resolve, reject) => {
@@ -2662,6 +2666,7 @@ self.onmessage = async (event) => {
   if (m.type === "init") {
     // Default on: only an explicit `compress: false` (BootOptions.compress) disables it.
     vfsCompression = m.compress !== false;
+    depCacheOn = m.depCache !== false;
     netRelayUrl = typeof m.netRelay === "string" && m.netRelay ? m.netRelay : null;
     // `error` (not just `log`) so the SDK's boot() has something to reject on —
     // otherwise a kernel that dies here never posts `ready` and the caller waits

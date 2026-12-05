@@ -12280,3 +12280,46 @@ that reads `x-forwarded-prefix`), a relative one, another site's, another port's
 protocol-relative one are left alone.
 
 Gate: the redirect block in `scripts/spike-sw-multitab.mjs`, 10 cases, 5 of which fail without it.
+### A process's `Request` keeps its forbidden headers: Nuxt sessions survive a request
+
+The `Request` a process sees is the Worker's, and a browser's request guard drops the
+headers the Fetch spec forbids a page to set (`Cookie`, `Host`, `Origin`, `Referer`,
+`Content-Length`, `Connection`, …) from any `Request` built with them; Node's keeps them.
+nuxt/server's portable event wraps the Node request in a web `Request`, and `getCookie()`
+and `useSession()` read the cookie off it. The kernel's cookie jar put the session cookie
+on every request, the Node request had it, and the web `Request` built from it did not, so
+nuxt-auth-utils' `setUserSession()` sealed a session no later request could read: a login
+lasted one response, then every page answered 401.
+
+`installWebGlobals()` replaces `Request`, where the platform drops `Cookie`, with the
+platform's own class plus the dropped headers put back as own `headers`, the shape
+fetch-loopback.js already gives a `Response` for `Set-Cookie`. A copy (`new Request(req)`)
+and `clone()` keep them too, and a `Request` the platform makes is still `instanceof Request`:
+without that, httpxy (Nuxt 5's dev proxy, through env-runner) took one for a URL string and
+every page answered "Cannot GET /". Under Node nothing changes.
+
+Gate: the Request block in `scripts/spike-web-globals.mjs`, on a browser-like `Request`
+that strips the forbidden headers, against real Node's: 10 cases, 6 of which fail without
+the fix.
+### `@libsql/client`'s local databases run on node:sqlite's SQLite
+
+`libsql`, the engine behind `@libsql/client`'s `file:` and `:memory:` URLs (and so behind
+`drizzle-orm/libsql` and NuxtHub's default SQLite database in `nuxt dev`), loads a native
+N-API addon with `requireNative()`. It has no wasm32 build, so its first import failed with
+`Neon: unsupported Linux architecture: wasm32`, and a Nitro dev server that imports it at
+startup exited with code 1 before serving a page. libSQL was kept out of the templates for
+that reason, when the VM had no SQLite engine of its own; node:sqlite now gives it one.
+
+`packages/runtime/libsql-patch.js` rewrites libsql's `index.js` and `promise.js` at load time
+so the destructure that ends in `} = requireNative();` takes the addon's surface (open, exec,
+prepare, run, get, rows, columns, raw, safe integers) from a small implementation on
+`node:sqlite` instead. libsql's own `Database`, `Statement` and `SqliteError`, and everything
+above them, run unchanged; errors carry the SQLite code names libSQL gives them
+(`SQLITE_CONSTRAINT_UNIQUE`), BLOBs come back as Buffers, and the connection keeps SQLite's
+defaults (foreign keys off, double-quoted strings on) where node:sqlite changes them. What
+needs libSQL's engine says so: embedded replicas (`syncUrl`), encryption, `authorizer()` and
+`loadExtension()`. `@libsql/client/web`, a remote Turso server, was never affected.
+
+Gate: `scripts/spike-libsql.mjs` (net tier) installs `@libsql/client` and `drizzle-orm`,
+writes and reads a file database through the client, drizzle and `libsql/promise`, and reads
+it back from a second process.

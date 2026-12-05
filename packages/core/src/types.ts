@@ -26,6 +26,14 @@ export interface BootOptions {
    */
   compress?: boolean;
   /**
+   * The dependency cache: after an install with a new lockfile, the kernel packs the
+   * project's `node_modules` into OPFS (`vv-depcache/`, up to 512 MB) and restores it
+   * when a later boot finds the same lockfile with no `node_modules`. On by default.
+   * Set to `false` when the embedder restores `node_modules` itself: nothing is packed
+   * or restored, and `vv-depcache/` is not created.
+   */
+  depCache?: boolean;
+  /**
    * URL of an OPTIONAL network relay (`ws://…` / `wss://…`). Off by default: the
    * VM's network is loopback-only and `net.connect()` to any other host is refused.
    * With a relay, an external dial becomes a TCP connection made by the relay, and
