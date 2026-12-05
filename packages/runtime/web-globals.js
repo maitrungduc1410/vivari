@@ -174,8 +174,53 @@ function withAsyncIteration(Native) {
   Object.defineProperty(proto, Symbol.asyncIterator, method);
 }
 
-/** Gives `g`'s web streams and performance what Node's have and libraries read. */
+// A browser's Request drops the headers the Fetch spec forbids a page to set (Cookie,
+// Host, Origin, Referer, Content-Length, …) from the headers it is built with; Node's
+// keeps every one. A server that turns its Node request into a web Request, as
+// nuxt/server's portable event does for useSession(), then read no Cookie on any
+// request, so every session started over and a login lasted one response. The class
+// here is the platform's with the dropped headers put back, as own `headers` (the same
+// shape fetch-loopback.js gives a Response for Set-Cookie). It is installed only where
+// the platform drops them: under Node (the headless harness) Request is left alone.
+function withForbiddenRequestHeaders(Native, H) {
+  if (typeof Native !== "function" || typeof H !== "function") return Native;
+  try {
+    if (new Native("http://localhost/", { headers: { cookie: "a=1" } }).headers.get("cookie") === "a=1") return Native;
+  } catch {
+    return Native;
+  }
+  class Request extends Native {
+    constructor(input, init) {
+      super(input, init);
+      const given = init != null && init.headers !== undefined ? init.headers : input instanceof Native ? input.headers : undefined;
+      if (given === undefined) return;
+      let headers = null;
+      for (const [name, value] of new H(given)) {
+        if (this.headers.has(name)) continue;
+        headers ??= new H(this.headers);
+        headers.append(name, value);
+      }
+      if (headers) Object.defineProperty(this, "headers", { value: headers, configurable: true });
+    }
+    // One the platform makes, such as a fetch event's, is still a Request to `instanceof`:
+    // httpxy, which Nuxt 5's dev server proxies through, reads `.url` only off a Request.
+    static [Symbol.hasInstance](value) {
+      return value instanceof Native;
+    }
+    clone() {
+      const copy = super.clone();
+      if (Object.hasOwn(this, "headers")) Object.defineProperty(copy, "headers", { value: new H(this.headers), configurable: true });
+      return copy;
+    }
+  }
+  Object.defineProperty(Request, "name", { value: "Request" });
+  return Request;
+}
+
+/** Gives `g`'s web streams, Request and performance what Node's have and libraries read. */
 export function installWebGlobals(g) {
+  const Request = withForbiddenRequestHeaders(g.Request, g.Headers);
+  if (Request !== g.Request) g.Request = Request;
   withAsyncIteration(g.ReadableStream);
   g.ReadableStream = withClosedPromise(g.ReadableStream, readableSource);
   g.WritableStream = withClosedPromise(g.WritableStream, writableSink);
