@@ -144,6 +144,10 @@ const SPIKES = [
   // ephemeral port before :3000, and taking the first listen showed a page that
   // never hydrated. Pure decision, Wasm-free.
   { name: "preview-port", file: "spike-preview-port.mjs", net: false, timeout: 60000 },
+  // BootOptions.depCache: false reaches both workers and switches off the pack, the
+  // restore and vv-depcache/'s creation. The workers only run in a browser, so this
+  // reads the wiring off their source. Wasm-free.
+  { name: "depcache-off", file: "spike-depcache-off.mjs", net: false, timeout: 60000 },
   // The OPFS mirror must not lose a delete to the write of the same path that
   // follows it while the drain is busy (old children came back after reload).
   // Drives the real opfs-persistence.js against an in-memory OPFS — no kernel, no

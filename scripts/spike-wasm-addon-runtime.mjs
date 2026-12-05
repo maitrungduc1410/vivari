@@ -14,6 +14,12 @@
 //      such a view, so Rust's hash-map seeding failed and resvg panicked.
 //
 // Each case runs on the host's real Node and in the VM, and the transcripts must match.
+// Two of the three facts are not the same on every host, so the comparison is kept to
+// what does not vary: whether a report has a header at all (only a glibc Linux names
+// glibcVersionRuntime in it, so a macOS host answers undefined there), and the glibc
+// answer is checked on its own below. And headless, the guest's `crypto` is the host
+// Node's, which accepts a shared view, so case 3 passes there with or without the fix;
+// the last section plants a WebCrypto that refuses one, as a browser's does.
 //
 //   run:  node scripts/spike-wasm-addon-runtime.mjs
 
@@ -36,7 +42,7 @@ const fs = require("fs");
 const crypto = require("crypto");
 const out = [];
 const header = process.report && process.report.getReport().header;
-out.push("report header: " + (header ? typeof header.glibcVersionRuntime : "missing"));
+out.push("report header: " + (header && typeof header === "object" ? "present" : "missing"));
 for (const fd of [0, 1, 2]) {
   try {
     const st = fs.fstatSync(fd);
@@ -102,6 +108,16 @@ ok(vm.text.includes("to stderr"), "what writeSync(2) wrote reaches stderr");
 console.log("== detect-libc's sync path picks glibc ==");
 const libc = await run("libc.js", "LIBC");
 ok(libc.line === "glibc 2.35", `familySync() is glibc, at the VM's glibc (${libc.line})`);
+
+console.log("== randomFillSync on a shared view, under a WebCrypto that refuses one ==");
+// scripts/process-worker.mjs plants it (VV_PLANT_STRICT_WEBCRYPTO) before the runtime
+// loads, shaped like a browser's: getRandomValues throws on a SharedArrayBuffer view.
+process.env.VV_PLANT_STRICT_WEBCRYPTO = "1";
+const strict = await run("probe.js", "PROBE");
+delete process.env.VV_PLANT_STRICT_WEBCRYPTO;
+const strictLines = strict.line ? JSON.parse(strict.line) : [];
+ok(strictLines.includes("getRandomValues shared: refused"), "control: the planted WebCrypto refuses a shared view, as a browser's does");
+ok(strictLines.includes("randomFillSync shared: true true"), `randomFillSync still fills it, and only it (${strictLines.find((l) => l.startsWith("randomFillSync")) || "no line"})`);
 
 console.log(failed ? `\nFAILED: ${failed}` : "\nall passed");
 process.exit(failed ? 1 : 0);

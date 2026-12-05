@@ -8,17 +8,11 @@
 
 **Node, Bun and Python, actually running in your browser tab.**
 
-Not a shim: Vivari runs Node's real `lib/`, the real `npm`, `yarn` and `pnpm`,
-and real CPython. No server does the work.
+Not a shim: Vivari runs Node's real `lib/`, the real `npm`, `yarn` and `pnpm`, and real CPython. No server does the work.
 
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![TypeScript](https://img.shields.io/badge/TypeScript-6.0-blue.svg)](https://www.typescriptlang.org/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE) [![TypeScript](https://img.shields.io/badge/TypeScript-6.0-blue.svg)](https://www.typescriptlang.org/)
 
-[Website](https://vivari.run) ·
-[Docs](https://vivari.run/docs) ·
-[Blog](https://vivari.run/blog/) ·
-**[Studio (live demo)](https://vivari.run/studio/)** ·
-[npm](https://www.npmjs.com/package/@vivari/core)
+[Website](https://vivari.run) · [Docs](https://vivari.run/docs) · [Blog](https://vivari.run/blog/) · **[Studio (live demo)](https://vivari.run/studio/)** · [npm](https://www.npmjs.com/package/@vivari/core)
 
 </div>
 
@@ -26,15 +20,11 @@ and real CPython. No server does the work.
   <video src="https://github.com/user-attachments/assets/5ee626a8-4970-4c1e-af77-8e2f4c5b7da4" controls loop muted></video>
 </div>
 
-**[Open the Studio](https://vivari.run/studio/)** to try it without installing
-anything: pick a template, run `npm install && npm run dev`, and watch a real dev
-server boot in the tab.
+**[Open the Studio](https://vivari.run/studio/)** to try it without installing anything: pick a template, run `npm install && npm run dev`, and watch a real dev server boot in the tab.
 
 ## Yes, it really runs this
 
-A browser Node runtime is easy to demo and hard to finish. This is the part that
-only works once the runtime is deep enough. Every row is something you can go and
-try in the [Studio](https://vivari.run/studio/) right now.
+A browser Node runtime is easy to demo and hard to finish. This is the part that only works once the runtime is deep enough. Every row is something you can go and try in the [Studio](https://vivari.run/studio/) right now.
 
 | Area | What actually runs | Status |
 | --- | --- | --- |
@@ -55,31 +45,18 @@ try in the [Studio](https://vivari.run/studio/) right now.
 | **Git** | Stage, unstage, commit, branch, diff, history and discard, via isomorphic-git over the VFS. **Local-only by design**: there is no remote, so no `clone`, `push` or `pull`. | Studio feature |
 | **Previews** | An in-VM server is reachable through a Service Worker, in three isolation modes up to a wildcard per-port origin, so each preview gets real `localhost` semantics. | Stable |
 
-**Experimental** does not mean a sketch: it runs, and you can go and try it. It
-means the thing is not yet held in place by a check that would catch it breaking,
-so treat it as movable. These rows carry the repository's own per-template
-flag, whose bar for graduation is specific: a green spike of the template's own
-(`scripts/spike-<name>.mjs`, see [`AGENTS.md`](AGENTS.md)). **Studio feature**
-means it is built into the [Studio](https://vivari.run/studio/) IDE rather than
-exposed as an SDK API.
+**Experimental** does not mean a sketch: it runs, and you can go and try it. It means the thing is not yet held in place by a check that would catch it breaking, so treat it as movable. These rows carry the repository's own per-template flag, whose bar for graduation is specific: a green spike of the template's own (`scripts/spike-<name>.mjs`, see [`AGENTS.md`](AGENTS.md)). **Studio feature** means it is built into the [Studio](https://vivari.run/studio/) IDE rather than exposed as an SDK API.
 
 ## Requirements
 
-Vivari's synchronous filesystem and process bridge is built on
-`SharedArrayBuffer` and `Atomics.wait()`, which browsers only expose on a
-**cross-origin isolated** page. Whatever serves your app (and the preview
-Service Worker) has to send:
+Vivari's synchronous filesystem and process bridge is built on `SharedArrayBuffer` and `Atomics.wait()`, which browsers only expose on a **cross-origin isolated** page. Whatever serves your app (and the preview Service Worker) has to send:
 
 ```
 Cross-Origin-Opener-Policy: same-origin
 Cross-Origin-Embedder-Policy: require-corp
 ```
 
-This is the real integration cost, and it is worth knowing before you start:
-cross-origin isolation also constrains what else that page may embed. The
-[cross-origin isolation guide](https://vivari.run/docs/cross-origin-isolation)
-covers the consequences and the ways around them. `Vivari.boot()` rejects early
-with `ERR_NOT_ISOLATED` rather than failing somewhere confusing later.
+This is the real integration cost, and it is worth knowing before you start: cross-origin isolation also constrains what else that page may embed. The [cross-origin isolation guide](https://vivari.run/docs/cross-origin-isolation) covers the consequences and the ways around them. `Vivari.boot()` rejects early with `ERR_NOT_ISOLATED` rather than failing somewhere confusing later.
 
 Node **>= 22.15** (`engines.node`) is needed to build the project, not to run it.
 
@@ -104,35 +81,17 @@ for await (const chunk of proc.output) console.log(chunk);
 await proc.exit;
 ```
 
-Full guides, the API reference, and interactive examples live in the
-[documentation](https://vivari.run/docs).
+Full guides, the API reference, and interactive examples live in the [documentation](https://vivari.run/docs).
 
 ## How it works (in one breath)
 
-Node's APIs are **synchronous**. Browsers won't let you block on async work,
-*except on a Web Worker thread*, where `Atomics.wait()` can genuinely park
-execution. So `fs.readFileSync` parks the worker until the host answers over a
-`SharedArrayBuffer`; a kernel over a Rust/Wasm VFS services the syscalls, and a
-Service Worker previews an in-VM HTTP server live in an iframe. See
-[How it works](https://vivari.run/docs/how-it-works) for the full story.
+Node's APIs are **synchronous**. Browsers won't let you block on async work, *except on a Web Worker thread*, where `Atomics.wait()` can genuinely park execution. So `fs.readFileSync` parks the worker until the host answers over a `SharedArrayBuffer`; a kernel over a Rust/Wasm VFS services the syscalls, and a Service Worker previews an in-VM HTTP server live in an iframe. See [How it works](https://vivari.run/docs/how-it-works) for the full story.
 
 ## How Vivari compares
 
-Against the **proprietary WebContainer**: Vivari runs the same class of project,
-and the difference is the terms. Vivari is MIT: no commercial license to
-negotiate, no per-seat or usage fee, and every asset can be self-hosted on a
-domain you control. It is **not an API-compatible drop-in**, though: the
-`FileSystemTree` shape `mount()` accepts is deliberately WebContainer-shaped,
-but the rest of the surface is its own, so moving an existing integration across
-is a port rather than an import swap.
+Against the **proprietary WebContainer**: Vivari runs the same class of project, and the difference is the terms. Vivari is MIT: no commercial license to negotiate, no per-seat or usage fee, and every asset can be self-hosted on a domain you control. It is **not an API-compatible drop-in**, though: the `FileSystemTree` shape `mount()` accepts is deliberately WebContainer-shaped, but the rest of the surface is its own, so moving an existing integration across is a port rather than an import swap.
 
-Against the **lightweight shim libraries**: those hand-write Node's core modules,
-which keeps them small and lets them skip cross-origin isolation. Vivari ships
-Node's real `lib/` instead, which is what makes `stream`, `http` and `crypto`
-behave the way fifteen years of npm packages expect, and it is why Vivari is
-the heavier dependency and does require the COOP/COEP headers above. Which
-trade you want depends on whether you are embedding a snippet playground or a
-real project.
+Against the **lightweight shim libraries**: those hand-write Node's core modules, which keeps them small and lets them skip cross-origin isolation. Vivari ships Node's real `lib/` instead, which is what makes `stream`, `http` and `crypto` behave the way fifteen years of npm packages expect, and it is why Vivari is the heavier dependency and does require the COOP/COEP headers above. Which trade you want depends on whether you are embedding a snippet playground or a real project.
 
 ## Repository layout
 
@@ -156,15 +115,9 @@ worker/      the Cloudflare Worker for wildcard per-port preview origins
 
 ## Develop
 
-Prereqs: **Node `>=22.15`** (`engines.node`; `.nvmrc` says `22`, which resolves to the
-newest 22.x and is the version you want), plus Rust + `wasm-pack` for the Wasm crates.
+Prereqs: **Node `>=22.15`** (`engines.node`; `.nvmrc` says `22`, which resolves to the newest 22.x and is the version you want), plus Rust + `wasm-pack` for the Wasm crates.
 
-The build scripts import the studio's TypeScript directly, and Node only strips types
-unprompted from 22.18. On 22.15-22.17 that is handled for you — a one-line
-`[import-ts]` notice on stderr says an in-process stripper is doing it. Below the
-floor, on 22.6-22.14, prefixing commands with `NODE_OPTIONS=--experimental-strip-types`
-is what the resulting error will tell you to do; that range is untested rather than
-supported, since CI covers the floor and the newest 22.x and nothing between.
+The build scripts import the studio's TypeScript directly, and Node only strips types unprompted from 22.18. On 22.15-22.17 that is handled for you — a one-line `[import-ts]` notice on stderr says an in-process stripper is doing it. Below the floor, on 22.6-22.14, prefixing commands with `NODE_OPTIONS=--experimental-strip-types` is what the resulting error will tell you to do; that range is untested rather than supported, since CI covers the floor and the newest 22.x and nothing between.
 
 ```bash
 npm install
@@ -195,16 +148,10 @@ Six teardowns of the problems that had to be solved, with the dead ends left in:
 - [Contributing guide](CONTRIBUTING.md) · [Code of Conduct](CODE_OF_CONDUCT.md)
 - Found a vulnerability? See [SECURITY.md](SECURITY.md).
 
-Releases are driven by [changesets](.changeset/README.md): the **Release** workflow
-(`.github/workflows/release.yml`) keeps a "chore: release vX.Y.Z" pull request up to date, and
-merging it publishes `@vivari/core` and `@vivari/react` to npm with trusted publishing
-and provenance. What changed in each version is in
-[packages/core/CHANGELOG.md](packages/core/CHANGELOG.md) and on the
-[releases page](https://github.com/maitrungduc1410/vivari/releases).
+Releases are driven by [changesets](.changeset/README.md): the **Release** workflow (`.github/workflows/release.yml`) keeps a "chore: release vX.Y.Z" pull request up to date, and merging it publishes `@vivari/core` and `@vivari/react` to npm with trusted publishing and provenance. What changed in each version is in [packages/core/CHANGELOG.md](packages/core/CHANGELOG.md) and on the [releases page](https://github.com/maitrungduc1410/vivari/releases).
 
 ## License
 
-[MIT](LICENSE). Free for any use, commercial or otherwise. There is no
-commercial license and no usage fee: embed it, fork it, ship it.
+[MIT](LICENSE). Free for any use, commercial or otherwise. There is no commercial license and no usage fee: embed it, fork it, ship it.
 
 > **Vivari** *(vih-VAH-ree)* takes its name from the Latin *vivarium*, a self-contained enclosure for living things. That's exactly what it is for a running Node app: a sealed, self-contained environment in the browser where a whole project lives and runs.

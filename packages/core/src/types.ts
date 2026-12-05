@@ -30,7 +30,9 @@ export interface BootOptions {
    * project's `node_modules` into OPFS (`vv-depcache/`, up to 512 MB) and restores it
    * when a later boot finds the same lockfile with no `node_modules`. On by default.
    * Set to `false` when the embedder restores `node_modules` itself: nothing is packed
-   * or restored, and `vv-depcache/` is not created.
+   * or restored, and `vv-depcache/` is not created. A `vv-depcache/` an earlier boot
+   * with the cache on left in OPFS stays where it is: turning the option off does not
+   * delete it.
    */
   depCache?: boolean;
   /**

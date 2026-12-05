@@ -99,7 +99,14 @@ console.log("── NODE_PATH in the VM ──");
 const { kernel, out } = await bootSpikeKernel();
 writeProject(kernel, "/app", {
   "node_modules/.bin/tool": PNPM_NUXT_SHIM,
-  "node_modules/tool/bin/tool.js": "console.log('NODE_PATH=' + process.env.NODE_PATH);\n",
+  "node_modules/tool/bin/tool.js":
+    "console.log('NODE_PATH=' + process.env.NODE_PATH);\n" +
+    "let hoisted; try { hoisted = require('hoisted'); } catch (e) { hoisted = e.code; }\n" +
+    "console.log('HOISTED=' + hoisted);\n",
+  // Only pnpm's hoisted directory has it, as with a peer such as @nuxt/ui's tailwindcss.
+  "node_modules/.pnpm/node_modules/hoisted/index.js": "module.exports = 'found';\n",
+  "lib/extra/index.js": "module.exports = 'from NODE_PATH';\n",
+  "plain.js": "let r; try { r = require('extra'); } catch (e) { r = e.code; } console.log('PLAIN=' + r);\n",
 });
 async function nodePathSeen(env) {
   const before = out.length;
@@ -111,6 +118,20 @@ async function nodePathSeen(env) {
 const SHIM_NODE_PATH = "/app/node_modules/.pnpm/nuxt@4.7.0/node_modules/nuxt/bin/node_modules:/app/node_modules/.pnpm/node_modules";
 check("unset NODE_PATH -> the shim's", await nodePathSeen({}), SHIM_NODE_PATH);
 check("set NODE_PATH -> the shim's, then the caller's", await nodePathSeen({ NODE_PATH: "/opt/lib" }), SHIM_NODE_PATH + ":/opt/lib");
+
+// Node reads NODE_PATH at startup and searches it for a bare require() after the
+// node_modules chain. Setting the variable is not enough on its own: the module
+// system has to read it again once the shim's export is applied.
+async function seen(script, tag, env = {}) {
+  const before = out.length;
+  const pid = kernel.launch("node", [script], { cwd: "/app", env: { HOME: "/home/user", PATH: "/bin", ...env } });
+  await new Promise((resolve) => { kernel.procs.get(pid).onExit = resolve; });
+  const m = out.slice(before).join("").match(new RegExp(tag + "=(.*)"));
+  return m ? m[1] : null;
+}
+check("the shimmed program require()s a package only NODE_PATH reaches", await seen("/app/node_modules/.bin/tool", "HOISTED"), "found");
+check("a plain program finds one in its own NODE_PATH", await seen("/app/plain.js", "PLAIN", { NODE_PATH: "/app/lib" }), "from NODE_PATH");
+check("…and does not without it", await seen("/app/plain.js", "PLAIN"), "MODULE_NOT_FOUND");
 
 const ok = fail === 0;
 console.log(`\nRESULT: ${ok ? `PASS — ${pass} cases` : `FAIL — ${fail}/${pass + fail} cases`}`);

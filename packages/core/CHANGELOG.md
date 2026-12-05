@@ -1,7 +1,6 @@
 # @vivari/core
 
-From 1.1.0 on, entries are generated from [changesets](https://github.com/changesets/changesets).
-`@vivari/core` and `@vivari/react` are released together under the same version.
+From 1.1.0 on, entries are generated from [changesets](https://github.com/changesets/changesets). `@vivari/core` and `@vivari/react` are released together under the same version.
 
 ## 1.3.11
 
@@ -105,24 +104,9 @@ From 1.1.0 on, entries are generated from [changesets](https://github.com/change
 
 ### Patch Changes
 
-- [#29](https://github.com/maitrungduc1410/vivari/pull/29) [`3c31838`](https://github.com/maitrungduc1410/vivari/commit/3c31838fbe4e504deab307a9c4a4a4f556bc1cae) Thanks [@kele23](https://github.com/kele23)! - Runtime: the ESM→CJS transpiler now skips comments between `export` and the declaration it
-  prefixes. zod v4's build emits `export /*@__NO_SIDE_EFFECTS__*/ function`, which the scanner
-  read as "not an export" and left in the CJS body — every server route importing zod failed
-  in-VM with `Unexpected token 'export'`.
+- [#29](https://github.com/maitrungduc1410/vivari/pull/29) [`3c31838`](https://github.com/maitrungduc1410/vivari/commit/3c31838fbe4e504deab307a9c4a4a4f556bc1cae) Thanks [@kele23](https://github.com/kele23)! - Runtime: the ESM→CJS transpiler now skips comments between `export` and the declaration it prefixes. zod v4's build emits `export /*@__NO_SIDE_EFFECTS__*/ function`, which the scanner read as "not an export" and left in the CJS body — every server route importing zod failed in-VM with `Unexpected token 'export'`.
 
-- [#35](https://github.com/maitrungduc1410/vivari/pull/35) [`990d83a`](https://github.com/maitrungduc1410/vivari/commit/990d83a8bbcc26194d6dabfab8e18726860f6ff3) Thanks [@kele23](https://github.com/kele23)! - Runtime: one shared rule (`file-url.js`) converts `file:` URLs to VFS paths and back.
-  `import.meta.url`, `pathToFileURL()` (Node and Bun) and the debugger build three-slash URLs
-  from root-relative paths, so a relative module id can no longer become a URL host, and every
-  conversion call site goes through that rule instead of stripping the prefix by hand — a
-  stripped URL came back as a RELATIVE path. Chrome decides what a `file:` URL means with a
-  **platform-dependent** parser — `url/url_parse_file.cc` has a WIN32 branch that reads
-  `file:/home/user/x` as the UNC path `file://home/user/x` — so `fileURLToPath()` now
-  rebuilds the path a hostful URL describes instead of throwing `ERR_INVALID_FILE_URL_HOST`,
-  which made PGlite's CJS build (and anything else that locates data through
-  `"file:" + __filename`) fail to boot on Windows only. The recovery cannot undo what the
-  parser normalised (the host is lowercased, `123` becomes `0.0.0.123`, `localhost`
-  collapses), so it returns the path the URL now describes, not the one it meant.
-  `pathToFileURL()` also percent-encodes a literal `%` so file names round-trip.
+- [#35](https://github.com/maitrungduc1410/vivari/pull/35) [`990d83a`](https://github.com/maitrungduc1410/vivari/commit/990d83a8bbcc26194d6dabfab8e18726860f6ff3) Thanks [@kele23](https://github.com/kele23)! - Runtime: one shared rule (`file-url.js`) converts `file:` URLs to VFS paths and back. `import.meta.url`, `pathToFileURL()` (Node and Bun) and the debugger build three-slash URLs from root-relative paths, so a relative module id can no longer become a URL host, and every conversion call site goes through that rule instead of stripping the prefix by hand — a stripped URL came back as a RELATIVE path. Chrome decides what a `file:` URL means with a **platform-dependent** parser — `url/url_parse_file.cc` has a WIN32 branch that reads `file:/home/user/x` as the UNC path `file://home/user/x` — so `fileURLToPath()` now rebuilds the path a hostful URL describes instead of throwing `ERR_INVALID_FILE_URL_HOST`, which made PGlite's CJS build (and anything else that locates data through `"file:" + __filename`) fail to boot on Windows only. The recovery cannot undo what the parser normalised (the host is lowercased, `123` becomes `0.0.0.123`, `localhost` collapses), so it returns the path the URL now describes, not the one it meant. `pathToFileURL()` also percent-encodes a literal `%` so file names round-trip.
 
 ## 1.2.0
 
@@ -134,26 +118,11 @@ From 1.1.0 on, entries are generated from [changesets](https://github.com/change
 
 ### Patch Changes
 
-- [#23](https://github.com/maitrungduc1410/vivari/pull/23) [`740afb2`](https://github.com/maitrungduc1410/vivari/commit/740afb2c4d277d2bc3f9dff70c48c97a3f572adf) Thanks [@kele23](https://github.com/kele23)! - Preview: each preview request is routed to the kernel that owns it, so two Studio tabs
-  on one origin — each with its own kernel and dev server, both binding the same in-VM
-  port — no longer serve each other's previews. A navigation is attributed to the window
-  that started it and the frame it creates is remembered by resultingClientId; keep-prefix
-  ports are tracked per kernel, and ws/SSE tunnel frames stay with their own kernel's
-  preview windows.
+- [#23](https://github.com/maitrungduc1410/vivari/pull/23) [`740afb2`](https://github.com/maitrungduc1410/vivari/commit/740afb2c4d277d2bc3f9dff70c48c97a3f572adf) Thanks [@kele23](https://github.com/kele23)! - Preview: each preview request is routed to the kernel that owns it, so two Studio tabs on one origin — each with its own kernel and dev server, both binding the same in-VM port — no longer serve each other's previews. A navigation is attributed to the window that started it and the frame it creates is remembered by resultingClientId; keep-prefix ports are tracked per kernel, and ws/SSE tunnel frames stay with their own kernel's preview windows.
   
-  A frame's first navigation carries no client id in Chrome, so in same-origin mode
-  `previewUrlFor()` now adds this kernel's token as a `__vv_kernel` query parameter (also
-  available as `KernelBridge.sameOriginPreviewUrl()`), and `vv-kernel-host` carries the same
-  token. The SW routes that navigation by the token and redirects to the URL without it, so
-  the app never sees the parameter. If you compare or parse URLs returned by
-  `previewUrlFor()`, expect the extra parameter in same-origin mode.
+  A frame's first navigation carries no client id in Chrome, so in same-origin mode `previewUrlFor()` now adds this kernel's token as a `__vv_kernel` query parameter (also available as `KernelBridge.sameOriginPreviewUrl()`), and `vv-kernel-host` carries the same token. The SW routes that navigation by the token and redirects to the URL without it, so the app never sees the parameter. If you compare or parse URLs returned by `previewUrlFor()`, expect the extra parameter in same-origin mode.
 
-- [#22](https://github.com/maitrungduc1410/vivari/pull/22) [`a2843e8`](https://github.com/maitrungduc1410/vivari/commit/a2843e8e755f132f1041bcdc3b7f90c9cc912967) Thanks [@kele23](https://github.com/kele23)! - OPFS: a second Studio tab on the same origin no longer drops the first tab's paths from
-  the VFS mirror's index — the write is a read-merge-write of this kernel's changed paths,
-  serialized with a 'vv-vfs-manifest' Web Lock — and the index is replaced through a staged
-  copy, so a tab that boots while another is writing restores the tree instead of an empty
-  workspace. Boot reads the index under the same lock, and a change recorded while an index
-  write is in flight is kept for the next write instead of being dropped from the index.
+- [#22](https://github.com/maitrungduc1410/vivari/pull/22) [`a2843e8`](https://github.com/maitrungduc1410/vivari/commit/a2843e8e755f132f1041bcdc3b7f90c9cc912967) Thanks [@kele23](https://github.com/kele23)! - OPFS: a second Studio tab on the same origin no longer drops the first tab's paths from the VFS mirror's index — the write is a read-merge-write of this kernel's changed paths, serialized with a 'vv-vfs-manifest' Web Lock — and the index is replaced through a staged copy, so a tab that boots while another is writing restores the tree instead of an empty workspace. Boot reads the index under the same lock, and a change recorded while an index write is in flight is kept for the next write instead of being dropped from the index.
 
 - [`b01cac1`](https://github.com/maitrungduc1410/vivari/commit/b01cac1e321c7cf600a6f93d61cc65aa8005794e) Thanks [@maitrungduc1410](https://github.com/maitrungduc1410)! - Kernel: when an on-demand tool (`npm`, `yarn`, `pnpm`, `corepack`, `tsc`) cannot be loaded, the reason is printed in the terminal that ran the command instead of only `sh: npm: not found`, and the next run retries. A missing vendor asset now counts as a failed load, whether the server answers 404 or serves an HTML page in its place (a dev server or SPA fallback); it used to count as a finished one, which left the tool unavailable until a reload.
 

@@ -1,19 +1,14 @@
 # @vivari/react
 
-React bindings for [Vivari](../core). Run Node, Bun and Python projects fully
-client-side in the browser, embedded in your React app.
+React bindings for [Vivari](../core). Run Node, Bun and Python projects fully client-side in the browser, embedded in your React app.
 
 ```bash
 npm install @vivari/react @vivari/core react
 ```
 
-`@vivari/core` and `react` are **peer dependencies**: you install them, and you
-get exactly one copy of each. (Two copies of core would mean two kernel worker
-bundles and two Wasm asset sets in your build.) The package is ESM-only.
+`@vivari/core` and `react` are **peer dependencies**: you install them, and you get exactly one copy of each. (Two copies of core would mean two kernel worker bundles and two Wasm asset sets in your build.) The package is ESM-only.
 
-> Like all of Vivari, this needs a **cross-origin isolated** page. See
-> [Cross-origin isolation](#cross-origin-isolation) below — it is the wall most
-> people hit first.
+> Like all of Vivari, this needs a **cross-origin isolated** page. See [Cross-origin isolation](#cross-origin-isolation) below — it is the wall most people hit first.
 
 ## Quick start
 
@@ -41,15 +36,11 @@ export function Playground() {
 }
 ```
 
-`fallback` is the **pending** slot only. Failures — a page that isn't
-cross-origin isolated, a failed `npm install`, a spawn that throws — render a
-built-in notice instead, and call `onError`. Nothing is swallowed. Use
-`renderError` to replace that notice.
+`fallback` is the **pending** slot only. Failures — a page that isn't cross-origin isolated, a failed `npm install`, a spawn that throws — render a built-in notice instead, and call `onError`. Nothing is swallowed. Use `renderError` to replace that notice.
 
 ## Composing the pieces
 
-`<Vivari>` is a thin composition of a boot hook and a preview component. When you
-need your own layout, use them directly — one kernel is shared across the tree:
+`<Vivari>` is a thin composition of a boot hook and a preview component. When you need your own layout, use them directly — one kernel is shared across the tree:
 
 ```tsx
 import {
@@ -91,8 +82,7 @@ export function App() {
 }
 ```
 
-You can also pass `children` to `<Vivari>` to keep its install/run orchestration
-while taking over rendering. A function child receives the live boot state:
+You can also pass `children` to `<Vivari>` to keep its install/run orchestration while taking over rendering. A function child receives the live boot state:
 
 ```tsx
 <Vivari files={files} run="npm run dev">
@@ -103,14 +93,11 @@ while taking over rendering. A function child receives the live boot state:
 </Vivari>
 ```
 
-`<Vivari>` publishes nothing to the tree below it, so a nested `<VivariPreview>`
-takes the instance from `state` rather than from context. Under a
-`<VivariProvider>` you can leave `vivari` off and let it resolve on its own.
+`<Vivari>` publishes nothing to the tree below it, so a nested `<VivariPreview>` takes the instance from `state` rather than from context. Under a `<VivariProvider>` you can leave `vivari` off and let it resolve on its own.
 
 ## Cross-origin isolation
 
-Vivari needs `SharedArrayBuffer`, which browsers only expose on a cross-origin
-isolated page. Serve your HTML documents (and `sw.js`) with:
+Vivari needs `SharedArrayBuffer`, which browsers only expose on a cross-origin isolated page. Serve your HTML documents (and `sw.js`) with:
 
 ```
 Cross-Origin-Opener-Policy: same-origin
@@ -147,16 +134,8 @@ module.exports = {
 
 Two Next-specific gotchas:
 
-1. **`require-corp` breaks cross-origin subresources.** Under it, every
-   cross-origin resource must opt in with `Cross-Origin-Resource-Policy` (or
-   CORS). That means remote-loader `next/image` sources, third-party analytics,
-   embedded fonts and most `<script src>` tags from other origins will fail on an
-   isolated page. Scope the headers to the route that hosts Vivari rather than
-   applying them site-wide.
-2. **Next does not serve the Service Worker with the header Vivari needs.** Put
-   `sw.js` in `public/` and add a header rule giving it
-   `Service-Worker-Allowed: /`, or pass `boot={{ serviceWorkerUrl: false }}` if
-   you don't need in-browser server previews. The default is `"/sw.js"`.
+1. **`require-corp` breaks cross-origin subresources.** Under it, every cross-origin resource must opt in with `Cross-Origin-Resource-Policy` (or CORS). That means remote-loader `next/image` sources, third-party analytics, embedded fonts and most `<script src>` tags from other origins will fail on an isolated page. Scope the headers to the route that hosts Vivari rather than applying them site-wide.
+2. **Next does not serve the Service Worker with the header Vivari needs.** Put `sw.js` in `public/` and add a header rule giving it `Service-Worker-Allowed: /`, or pass `boot={{ serviceWorkerUrl: false }}` if you don't need in-browser server previews. The default is `"/sw.js"`.
 
 ### Vite
 
@@ -168,21 +147,17 @@ const isolation = {
 export default defineConfig({ server: { headers: isolation }, preview: { headers: isolation } });
 ```
 
-More recipes (Cloudflare, Netlify, Nginx, Express) are in the
-[core docs](../core/README.md).
+More recipes (Cloudflare, Netlify, Nginx, Express) are in the [core docs](../core/README.md).
 
 ## Server rendering
 
-Every entry point carries `"use client"`, so importing this package from a
-Next.js Server Component works. During SSR/prerender the hooks report
-`status: "idle"` and boot nothing; the kernel starts in an effect on the client.
+Every entry point carries `"use client"`, so importing this package from a Next.js Server Component works. During SSR/prerender the hooks report `status: "idle"` and boot nothing; the kernel starts in an effect on the client.
 
 ## API
 
 ### `<Vivari>`
 
-Extends the standard `<iframe>` props (`className`, `style`, `id`, `allow`,
-`sandbox`, `loading`, …), which reach the preview frame. `ref` forwards to it.
+Extends the standard `<iframe>` props (`className`, `style`, `id`, `allow`, `sandbox`, `loading`, …), which reach the preview frame. `ref` forwards to it.
 
 | prop | type | default |
 | --- | --- | --- |
@@ -203,20 +178,13 @@ Extends the standard `<iframe>` props (`className`, `style`, `id`, `allow`,
 | `renderError` | `(failure: VivariFailure) => ReactNode` | built-in notice |
 | `children` | `ReactNode \| (state) => ReactNode` | – |
 
-`VivariFailure` is `{ phase, error }` where `phase` is `"unsupported"`,
-`"boot"`, `"mount"`, `"install"` or `"run"`. The `"unsupported"` variant also
-carries a `reason`.
+`VivariFailure` is `{ phase, error }` where `phase` is `"unsupported"`, `"boot"`, `"mount"`, `"install"` or `"run"`. The `"unsupported"` variant also carries a `reason`.
 
-Commands given as a string are split on whitespace; use the array form for
-anything containing quotes.
+Commands given as a string are split on whitespace; use the array form for anything containing quotes.
 
 ### `<VivariPreview>`
 
-The preview `<iframe>` on its own. It renders `fallback` until the in-VM server
-is genuinely serving, then points the frame at it and calls
-`vivari.attachPreview(frame)` to run the inbound half of the HMR/SSE tunnel that
-Vite's client needs — without that, Vite HMR never gets past
-`[vite] connecting…`.
+The preview `<iframe>` on its own. It renders `fallback` until the in-VM server is genuinely serving, then points the frame at it and calls `vivari.attachPreview(frame)` to run the inbound half of the HMR/SSE tunnel that Vite's client needs — without that, Vite HMR never gets past `[vite] connecting…`.
 
 | prop | type | default |
 | --- | --- | --- |
@@ -227,18 +195,11 @@ Vite's client needs — without that, Vite HMR never gets past
 | `onServerReady` | `(port, url) => void` | – |
 | `fallback` | `ReactNode` | – |
 
-Any other prop (`className`, `style`, `title`, `allow`, `sandbox`, …) goes
-straight to the `<iframe>`, and `ref` forwards to the element.
+Any other prop (`className`, `style`, `title`, `allow`, `sandbox`, …) goes straight to the `<iframe>`, and `ref` forwards to the element.
 
-It follows core's `server-ready` event, which fires when the kernel has
-confirmed the port is answering — not on the raw `listen`, which a dev server
-emits several times while it rebinds. Each `server-ready` re-points the frame,
-so a dev server that dies and restarts reconnects rather than being ignored.
-The flip side is that a `<VivariPreview>` mounted *after* a server started
-missed the event: keep it mounted, or bump `reloadKey`.
+It follows core's `server-ready` event, which fires when the kernel has confirmed the port is answering — not on the raw `listen`, which a dev server emits several times while it rebinds. Each `server-ready` re-points the frame, so a dev server that dies and restarts reconnects rather than being ignored. The flip side is that a `<VivariPreview>` mounted *after* a server started missed the event: keep it mounted, or bump `reloadKey`.
 
-Change `reloadKey` to reload the frame without remounting it — remounting would
-tear down the HMR socket.
+Change `reloadKey` to reload the frame without remounting it — remounting would tear down the HMR socket.
 
 ### `useVivari(options?)`
 
@@ -246,9 +207,7 @@ tear down the HMR socket.
 const { status, vivari, error, boot, restart } = useVivari();
 ```
 
-`status` is a discriminated union — `"idle" | "booting" | "ready" | "error" |
-"unsupported"` — so `status === "ready"` narrows `vivari` to a non-null instance
-and no defensive null check is needed:
+`status` is a discriminated union — `"idle" | "booting" | "ready" | "error" | "unsupported"` — so `status === "ready"` narrows `vivari` to a non-null instance and no defensive null check is needed:
 
 ```tsx
 const state = useVivari();
@@ -264,14 +223,9 @@ Options are `BootOptions` plus:
 | `instanceKey` | `string` | `"default"` |
 | `autoBoot` | `boolean` | `true` |
 
-Instances are **shared and ref-counted per `instanceKey`**. Two components with
-the same key share one kernel, and React StrictMode's double-mount boots exactly
-once. Boot options are read when the boot starts; later changes apply on the
-next `restart()`.
+Instances are **shared and ref-counted per `instanceKey`**. Two components with the same key share one kernel, and React StrictMode's double-mount boots exactly once. Boot options are read when the boot starts; later changes apply on the next `restart()`.
 
-Pass `autoBoot: false` to defer the boot until a user gesture — worth doing for a
-playground below the fold, so a visitor who never scrolls never pays for a
-kernel:
+Pass `autoBoot: false` to defer the boot until a user gesture — worth doing for a playground below the fold, so a visitor who never scrolls never pays for a kernel:
 
 ```tsx
 const { status, boot } = useVivari({ autoBoot: false });
@@ -280,11 +234,7 @@ return status === "idle" ? <button onClick={boot}>Run this example</button> : �
 
 ### `<VivariProvider>` / `useVivariContext()` / `useVivariInstance()`
 
-`<VivariProvider>` takes the same options as `useVivari` and publishes the result
-to the subtree. `useVivariContext()` reads it and throws outside a provider;
-`useVivariContext({ optional: true })` returns `null` instead.
-`useVivariInstance(explicit?)` resolves the instance a hook should act on and is
-what `useSpawn` / `useVivariFile` / `<VivariPreview>` use internally.
+`<VivariProvider>` takes the same options as `useVivari` and publishes the result to the subtree. `useVivariContext()` reads it and throws outside a provider; `useVivariContext({ optional: true })` returns `null` instead. `useVivariInstance(explicit?)` resolves the instance a hook should act on and is what `useSpawn` / `useVivariFile` / `<VivariPreview>` use internally.
 
 ### `useSpawn(command, args?, options?)`
 
@@ -292,9 +242,7 @@ what `useSpawn` / `useVivariFile` / `<VivariPreview>` use internally.
 const { run, kill, write, status, output, exitCode, process } = useSpawn("node", ["index.js"]);
 ```
 
-`command` and `args` are read when a run starts, so an inline array is fine and
-changing them does not restart anything — call `run()` for that. Any running
-process is killed on unmount.
+`command` and `args` are read when a run starts, so an inline array is fine and changing them does not restart anything — call `run()` for that. Any running process is killed on unmount.
 
 | option | type | default |
 | --- | --- | --- |
@@ -306,21 +254,13 @@ process is killed on unmount.
 | `vivari` | `VivariInstance \| null` | nearest provider's |
 | `cwd`, `env` | from `SpawnOptions` | – |
 
-`collect` is off by default on purpose: `npm install` emits thousands of chunks
-and a re-render per chunk is a perf disaster. Use `onOutput` (zero re-renders) to
-drive a terminal, and turn `collect` on only when you want to render the log into
-a `<pre>`.
+`collect` is off by default on purpose: `npm install` emits thousands of chunks and a re-render per chunk is a perf disaster. Use `onOutput` (zero re-renders) to drive a terminal, and turn `collect` on only when you want to render the log into a `<pre>`.
 
-`output` is the interleaved stdout+stderr stream, which is what a terminal
-wants. To style them differently, read the separate `process.stdout` and
-`process.stderr` streams off the returned `process` handle — reading either one
-does not consume `output`.
+`output` is the interleaved stdout+stderr stream, which is what a terminal wants. To style them differently, read the separate `process.stdout` and `process.stderr` streams off the returned `process` handle — reading either one does not consume `output`.
 
 #### xterm.js recipe
 
-There is no `<VivariTerminal>` component, deliberately — xterm.js is a heavy,
-opinionated dependency and every embedder wants different theming, addons and
-fit behaviour. `useSpawn` reduces the glue to this:
+There is no `<VivariTerminal>` component, deliberately — xterm.js is a heavy, opinionated dependency and every embedder wants different theming, addons and fit behaviour. `useSpawn` reduces the glue to this:
 
 ```tsx
 import { useEffect, useRef } from "react";
@@ -366,16 +306,9 @@ function NodeTerminal({ file }: { file: string }) {
 }
 ```
 
-There is no `<VivariProvider>` here, so this component boots its own kernel and
-hands the instance to `useSpawn` through the `vivari` option. Without it the
-hook has nothing to act on and every `run()` fails. Inside a provider, drop both
-the `useVivari` call and the option and the hook resolves the instance itself.
-Either way `vivari` is null until the boot lands, which is what `bootStatus`
-gates the button on: `useSpawn` reads the instance when a run starts, not when
-the hook is called.
+There is no `<VivariProvider>` here, so this component boots its own kernel and hands the instance to `useSpawn` through the `vivari` option. Without it the hook has nothing to act on and every `run()` fails. Inside a provider, drop both the `useVivari` call and the option and the hook resolves the instance itself. Either way `vivari` is null until the boot lands, which is what `bootStatus` gates the button on: `useSpawn` reads the instance when a run starts, not when the hook is called.
 
-`run`, `kill` and `write` keep a stable identity, so they are safe in dependency
-arrays.
+`run`, `kill` and `write` keep a stable identity, so they are safe in dependency arrays.
 
 ### `useVivariFile(path, options?)`
 
@@ -385,10 +318,7 @@ const [source, setSource, { status, error, save, reload }] = useVivariFile("/src
 });
 ```
 
-Reads the file into React state and writes edits back with a debounce. `save()`
-cancels the pending debounce and writes immediately (the Cmd+S path), and a
-pending write is **flushed on unmount and before switching paths** — so the last
-edit before navigating away isn't lost.
+Reads the file into React state and writes edits back with a debounce. `save()` cancels the pending debounce and writes immediately (the Cmd+S path), and a pending write is **flushed on unmount and before switching paths** — so the last edit before navigating away isn't lost.
 
 | option | type | default |
 | --- | --- | --- |
@@ -413,8 +343,7 @@ return (
 );
 ```
 
-A directory listing that stays current as the VFS changes underneath it — the
-file-tree half of an IDE, without hand-rolling a watcher.
+A directory listing that stays current as the VFS changes underneath it — the file-tree half of an IDE, without hand-rolling a watcher.
 
 | option | type | default |
 | --- | --- | --- |
@@ -422,43 +351,21 @@ file-tree half of an IDE, without hand-rolling a watcher.
 | `vivari` | `VivariInstance \| null` | nearest provider's |
 | `onError` | `(error: Error) => void` | – |
 
-`entries` are `DirEnt`s (`name`, `isFile()`, `isDirectory()`). The watch is
-non-recursive, since only changes directly inside `path` can alter its listing,
-and re-reads are debounced because core reports every change with no coalescing
-— one `npm install` fires thousands of events. A slow read can never overwrite a
-newer one. Render one hook per expanded directory rather than one recursive
-watch over the root.
+`entries` are `DirEnt`s (`name`, `isFile()`, `isDirectory()`). The watch is non-recursive, since only changes directly inside `path` can alter its listing, and re-reads are debounced because core reports every change with no coalescing — one `npm install` fires thousands of events. A slow read can never overwrite a newer one. Render one hook per expanded directory rather than one recursive watch over the root.
 
 ### Re-exports
 
-Every type on the wrapped surface is re-exported, so you never need a second
-import from `@vivari/core` just to annotate a variable: `BootOptions`,
-`DirEnt`, `DirectoryNode`, `Encoding`, `ErrorListener`, `ExportedFile`,
-`ExportOptions`, `ExportResult`, `FileNode`, `FileSystemAPI`, `FileSystemTree`,
-`FsChangeEvent`, `FsChangeKind`, `FsChangeListener`, `FsOperationOptions`,
-`FSWatcher`, `KernelMessage`, `ListenerOptions`, `MountOptions`, `OutputStream`,
-`PortKind`, `PortListener`, `ServerReadyListener`, `SpawnOptions`, `Stats`,
-`Unsubscribe`, `VivariEventMap`, `VivariErrorCode`, `VivariFsErrorCode`,
-`VivariListener`, `VivariProcess`, `VivariRuntimeErrorCode`, `WatchOptions`,
-`VivariInstance`.
+Every type on the wrapped surface is re-exported, so you never need a second import from `@vivari/core` just to annotate a variable: `BootOptions`, `DirEnt`, `DirectoryNode`, `Encoding`, `ErrorListener`, `ExportedFile`, `ExportOptions`, `ExportResult`, `FileNode`, `FileSystemAPI`, `FileSystemTree`, `FsChangeEvent`, `FsChangeKind`, `FsChangeListener`, `FsOperationOptions`, `FSWatcher`, `KernelMessage`, `ListenerOptions`, `MountOptions`, `OutputStream`, `PortKind`, `PortListener`, `ServerReadyListener`, `SpawnOptions`, `Stats`, `Unsubscribe`, `VivariEventMap`, `VivariErrorCode`, `VivariFsErrorCode`, `VivariListener`, `VivariProcess`, `VivariRuntimeErrorCode`, `WatchOptions`, `VivariInstance`.
 
-Plus four values: `isCrossOriginIsolated`, `resetVfs`, and the `VivariError` /
-`VivariFsError` classes (so `instanceof` and `error.code` work without a second
-import).
+Plus four values: `isCrossOriginIsolated`, `resetVfs`, and the `VivariError` / `VivariFsError` classes (so `instanceof` and `error.code` work without a second import).
 
-`KernelBridge` is deliberately not re-exported — it is core's escape hatch
-(`vivari.internal`), and reaching for it should be an explicit `@vivari/core`
-import rather than something these bindings normalise.
+`KernelBridge` is deliberately not re-exported — it is core's escape hatch (`vivari.internal`), and reaching for it should be an explicit `@vivari/core` import rather than something these bindings normalise.
 
 ## A note on the name `Vivari`
 
-`Vivari` in this package is the React **component**. The core **class** — what
-`Vivari.boot()` returns and what every hook hands you — is re-exported as the
-type `VivariInstance`, because in React you only ever see it in type position:
-the hooks construct it for you.
+`Vivari` in this package is the React **component**. The core **class** — what `Vivari.boot()` returns and what every hook hands you — is re-exported as the type `VivariInstance`, because in React you only ever see it in type position: the hooks construct it for you.
 
-To call `Vivari.boot()` yourself, import the class from `@vivari/core` directly.
-It's a peer dependency, so you already have exactly one copy of it.
+To call `Vivari.boot()` yourself, import the class from `@vivari/core` directly. It's a peer dependency, so you already have exactly one copy of it.
 
 ```tsx
 import { Vivari } from "@vivari/react";              // the <Vivari> component

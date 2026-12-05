@@ -328,6 +328,22 @@ export function createModuleSystem({ fs, path, builtins, process, globals, nodeM
     return dirs;
   }
 
+  // The directories NODE_PATH names, which Node searches for a bare specifier after
+  // the node_modules chain (Module._initPaths, read once at startup). pnpm's .bin shim
+  // exports one (its hoisted node_modules/.pnpm/node_modules) before it execs the bin,
+  // and runMain applies that export, then reads the paths again as the exec'd process
+  // would. Node also adds ~/.node_modules, ~/.node_libraries and <prefix>/lib/node;
+  // nothing installs there in the VM, and every one would be a lookup on each miss.
+  // One divergence: Node's ESM resolver ignores NODE_PATH, and here import and require
+  // share this resolver, so an `import` of such a package succeeds where Node's throws.
+  let globalPaths = [];
+  function initPaths() {
+    const raw = process && process.env ? process.env.NODE_PATH : "";
+    globalPaths = typeof raw === "string" && raw ? raw.split(":").filter(Boolean).map((p) => path.resolve(p)) : [];
+    if (typeof Module === "function") Module.globalPaths = globalPaths.slice();
+    return globalPaths;
+  }
+
   // package.json "imports" (subpath imports, specifiers starting with '#'). They
   // resolve against the package scope (nearest package.json) of the importing
   // file, honouring the same conditions as "exports". Targets may be relative
@@ -417,7 +433,7 @@ export function createModuleSystem({ fs, path, builtins, process, globals, nodeM
       resolved = tryExtensions(base) || loadAsDirectory(base);
     } else {
       const { name, sub } = splitBare(request);
-      for (const nm of nodeModulesPaths(fromDir)) {
+      for (const nm of globalPaths.length ? nodeModulesPaths(fromDir).concat(globalPaths) : nodeModulesPaths(fromDir)) {
         const pkgDir = path.join(nm, name);
         const pkg = readPkg(pkgDir);
         if (pkg && pkg.exports) {
@@ -860,6 +876,8 @@ export function createModuleSystem({ fs, path, builtins, process, globals, nodeM
       if (shim.nodePath) {
         const prev = process.env.NODE_PATH;
         process.env.NODE_PATH = prev ? shim.nodePath + ":" + prev : shim.nodePath;
+        // The exec'd node reads NODE_PATH at startup, so require() searches it too.
+        initPaths();
       }
       try {
         if (Array.isArray(process.argv) && process.argv[1] === entry) process.argv[1] = shimTarget;
@@ -949,7 +967,8 @@ export function createModuleSystem({ fs, path, builtins, process, globals, nodeM
   // getting "not found" for a file that does not exist, or it takes the native
   // branch and fails here instead of taking the branch that works.
   Module._extensions[".node"] = (module, filename) => compile(module, filename);
-  Module.globalPaths = [];
+  initPaths();
+  Module._initPaths = initPaths;
   Module.wrapper = [
     "(function (exports, require, module, __filename, __dirname) { ",
     "\n});",

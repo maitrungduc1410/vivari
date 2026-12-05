@@ -226,6 +226,12 @@ console.log("\n== a redirect to the app's own root stays in the preview ==");
   ok((await redirect("https://github.com/login/oauth/authorize?x=1")) === "https://github.com/login/oauth/authorize?x=1", "another site is left alone");
   ok((await redirect("http://localhost:5173/x")) === "http://localhost:5173/x", "so is another in-VM port");
   ok((await redirect("//example.com/x")) === "//example.com/x", "and a protocol-relative URL");
+  // A studio served under a sub-path: the prefix is /studio/preview/3000, and a guest that
+  // hardcoded the bare preview path must not end up with two of them.
+  ok((await redirect("/todos", "/studio/preview/3000/api/login")) === "/studio/preview/3000/todos", "under a sub-path, a root path gets the whole prefix");
+  ok((await redirect("/preview/3000/todos", "/studio/preview/3000/api/login")) === "/studio/preview/3000/todos", "…and the bare preview path written by hand gets it once, not twice");
+  ok((await redirect("/studio/preview/3000/todos", "/studio/preview/3000/api/login")) === "/studio/preview/3000/todos", "…and one that already has it is left alone");
+  ok((await redirect("/preview/30001/x")) === "/preview/3000/preview/30001/x", "another port's path is not mistaken for this one's");
 }
 
 console.log("\n== keep-prefix is decided per tab ==");

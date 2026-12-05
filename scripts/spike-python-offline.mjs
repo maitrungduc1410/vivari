@@ -1660,13 +1660,13 @@ console.log("\n== the docs claims this change corrected ==");
   // --- the two overreaches in the 'will not start' list ---------------------
   ok(!/there is no version of Vivari that runs them/.test(docs),
     "the 'no version of Vivari runs them' sentence is gone — true of these packages, overreaching as a category claim");
-  ok(/What is ruled out is the Jupyter server,\s*\nnot the idea/.test(docs),
+  ok(/What is ruled out is the Jupyter server,\s+not the idea/.test(docs),
     "…narrowed to the servers, with the notebook interface named as not covered by it");
   // The sentence stopped being a promise and became a fact in the same batch, so
   // this guards the stronger claim: not "a notebook would be possible" but "there
   // is one, here". A page that still hedged would send a reader looking for a
   // feature the sidebar already lists.
-  ok(/Vivari now has\s*\none — see \[Notebooks\]\(\.\/notebooks\.md\)/.test(docs),
+  ok(/Vivari now has\s+one — see \[Notebooks\]\(\.\/notebooks\.md\)/.test(docs),
     "…and points at the notebook that now exists, rather than leaving it hypothetical");
   ok(!/Streamlit\*\* stops on `watchdog`, its file-watching dependency/.test(docs),
     "Streamlit is no longer blamed on file-watching, which is a thing this environment does");
@@ -1679,7 +1679,7 @@ console.log("\n== the docs claims this change corrected ==");
   // The no-threads paragraph ran "no OS threads" and "no processes" together and
   // quoted CPython's fork error as evidence for both. One of those is a fact
   // about this runtime and the other was a fact about fork.
-  ok(!/\*\*No OS threads, no processes\.\*\* `threading\.Thread\(\)\.start\(\)` and[\s\S]{0,400}`subprocess`\s*\nraises/.test(docs),
+  ok(!/\*\*No OS threads, no processes\.\*\* `threading\.Thread\(\)\.start\(\)` and[\s\S]{0,400}`subprocess`\s+raises/.test(docs),
     "the no-threads paragraph no longer offers subprocess as evidence that there are no processes");
   ok(/No threads is not the same as no processes/.test(docs),
     "…and separates the two explicitly, since a reader who remembers the old claim needs it contradicted rather than dropped");

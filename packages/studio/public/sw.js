@@ -1777,8 +1777,15 @@ async function servePreview(event, port, route, explicitKeepPrefix, served = {})
     } catch {}
     const ownServer = to && /^https?:\/\//i.test(redirect) && (to.port || "80") === String(port) && ["localhost", "127.0.0.1", "[::1]"].includes(to.hostname);
     const absolutePath = /^\/(?!\/)/.test(redirect);
-    if (to && (ownServer || absolutePath) && to.pathname !== forwardedPrefix && !to.pathname.startsWith(forwardedPrefix + "/")) {
-      respHeaders.set("location", forwardedPrefix + to.pathname + to.search + to.hash);
+    const under = (p, prefix) => p === prefix || p.startsWith(prefix + "/");
+    // A guest that wrote this preview's own path by hand (`/preview/3000/x`) meant the
+    // preview, not its root: when the studio is served under a sub-path, the prefix it
+    // was not told about is `/<sub>/preview/3000`, so that part is swapped rather than
+    // prefixed a second time.
+    const bare = PREVIEW_MARKER + port;
+    if (to && (ownServer || absolutePath) && !under(to.pathname, forwardedPrefix)) {
+      const rest = bare !== forwardedPrefix && under(to.pathname, bare) ? to.pathname.slice(bare.length) : to.pathname;
+      respHeaders.set("location", forwardedPrefix + rest + to.search + to.hash);
     }
   }
   const csp = respHeaders.get("content-security-policy");

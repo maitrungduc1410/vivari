@@ -29,6 +29,29 @@ if (process.env.VV_PLANT_BROWSER_REALM) {
   }
 }
 
+// A browser's WebCrypto, planted on purpose (spike-wasm-addon-runtime sets the
+// variable). Its getRandomValues refuses a view on a SharedArrayBuffer, where Node's
+// fills it, so headless nothing could tell whether crypto.randomFillSync copes with a
+// refusing one. Planted before the runtime loads, since lib/crypto.js keeps the object.
+if (process.env.VV_PLANT_STRICT_WEBCRYPTO) {
+  const host = globalThis.crypto;
+  const strict = new Proxy(host, {
+    get(target, name) {
+      if (name === "getRandomValues") {
+        return (view) => {
+          if (typeof SharedArrayBuffer === "function" && view && view.buffer instanceof SharedArrayBuffer) {
+            throw new TypeError("Failed to execute 'getRandomValues' on 'Crypto': The provided ArrayBufferView value must not be shared.");
+          }
+          return target.getRandomValues(view);
+        };
+      }
+      const value = Reflect.get(target, name, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  Object.defineProperty(globalThis, "crypto", { value: strict, writable: true, configurable: true });
+}
+
 const { bootProcess } = await import("../packages/runtime/boot.js");
 
 // A browser hazard, planted on purpose (spike-fatal-errors sets the variable).

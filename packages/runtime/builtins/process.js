@@ -408,7 +408,7 @@ export function createProcess({ pid = 1, ppid = 0, argv = [], env = {}, cwd = "/
             threadId: 0,
             cwd: _cwd,
             commandLine: ["node", ...argv],
-            nodejsVersion: "v24.18.0",
+            nodejsVersion: "v" + process.versions.node,
             glibcVersionRuntime: "2.35",
             glibcVersionCompiler: "2.28",
             wordSize: 32,
