@@ -242,8 +242,8 @@ const SPIKES = [
   // the debug-command SharedArrayBuffer channel (real Atomics across a worker).
   // Pure JS + vendored acorn, no kernel/wasm.
   { name: "debugger", file: "spike-debugger.mjs", net: false, timeout: 60000 },
-  // pnpm/cmd-shim bin unwrap — pure parser, no kernel/wasm needed.
-  { name: "cmd-shim", file: "spike-cmd-shim.mjs", net: false, timeout: 60000 },
+  // pnpm/cmd-shim bin unwrap: the parser, then the shim's NODE_PATH in a real guest.
+  { name: "cmd-shim", file: "spike-cmd-shim.mjs", net: false, needsWasm: true, timeout: 60000 },
   // Import/export/share codecs (P2): zip writer verified with Node's zlib, and
   // the shareable-URL codec round-tripped. Pure web primitives, no kernel/wasm.
   { name: "zip-share", file: "spike-zip-share.mjs", net: false, timeout: 60000 },
@@ -525,6 +525,8 @@ const SPIKES = [
   { name: "sqlite", file: "spike-sqlite.mjs", net: true },
   // sharp's wasm32 build (what @nuxt/image's IPX resizes with), pthreads included.
   { name: "sharp", file: "spike-sharp.mjs", net: true, timeout: 600000 },
+  // @libsql/client's local file: database (and drizzle on it) on node:sqlite's SQLite.
+  { name: "libsql", file: "spike-libsql.mjs", net: true },
   { name: "pglite", file: "spike-pglite.mjs", net: true, timeout: 900000 },
   // Server-Sent Events over the vv-sse tunnel (streams past the buffered HTTP proxy).
   { name: "sse", file: "spike-sse.mjs", net: true },

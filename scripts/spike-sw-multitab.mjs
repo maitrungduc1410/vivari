@@ -206,6 +206,28 @@ console.log("\n== an app's error page can still be framed ==");
   ok(only.csp === null, `a policy of only frame-ancestors goes entirely (${only.csp})`);
 }
 
+console.log("\n== a redirect to the app's own root stays in the preview ==");
+{
+  // h3's sendRedirect(event, '/todos'): followed as is, the frame left /preview/ and
+  // loaded the studio itself, since a redirect keeps the referrer of the navigation
+  // the studio started by setting the frame's src.
+  const redirect = async (location, url = "/preview/3000/api/login", status = 302) => {
+    const sw = loadSw();
+    sw.kernel("tab-A", { status, headers: { location }, body: "" });
+    return (await sw.request({ url, mode: "navigate", resultingClientId: "frame-A", referrer: "/" })).location;
+  };
+  ok((await redirect("/todos")) === "/preview/3000/todos", "a root path goes under the preview");
+  ok((await redirect("/todos?tab=1#top")) === "/preview/3000/todos?tab=1#top", "with its query and hash");
+  ok((await redirect("http://localhost:3000/todos")) === "/preview/3000/todos", "so does the guest's own absolute URL");
+  ok((await redirect("http://127.0.0.1:3000/")) === "/preview/3000/", "on either loopback address");
+  ok((await redirect("/todos", "/preview/3000/", 307)) === "/preview/3000/todos", "for any 3xx");
+  ok((await redirect("/preview/3000/todos")) === "/preview/3000/todos", "one that already has the prefix (x-forwarded-prefix) is left alone");
+  ok((await redirect("todos")) === "todos", "a relative one is left alone: the browser resolves it under the preview already");
+  ok((await redirect("https://github.com/login/oauth/authorize?x=1")) === "https://github.com/login/oauth/authorize?x=1", "another site is left alone");
+  ok((await redirect("http://localhost:5173/x")) === "http://localhost:5173/x", "so is another in-VM port");
+  ok((await redirect("//example.com/x")) === "//example.com/x", "and a protocol-relative URL");
+}
+
 console.log("\n== keep-prefix is decided per tab ==");
 {
   const sw = loadSw();

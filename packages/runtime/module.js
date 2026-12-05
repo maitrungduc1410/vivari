@@ -11,6 +11,7 @@ import { transpileEsm, transpileEsmLive, rewriteCjsDynamicImport } from "./esm.j
 import { fileUrlSpecifierToPath } from "./file-url.js";
 import { maybePatchEsbuildInProcess } from "./esbuild-inproc-patch.js";
 import { maybePatchPnpmStoreAliases } from "./toolchain-shims.js";
+import { maybePatchLibsqlNative } from "./libsql-patch.js";
 import { maybeTranspileTypeScript } from "./typescript-transform.js";
 // The native-addon message. It is in builtins/ next to the rest of the
 // "impossible in a browser, here is what to use instead" catalogue, and that file
@@ -112,6 +113,18 @@ export function parseShellShimTarget(source) {
     source.match(/exec\s+(?:"[^"]*"|\S+)\s+"?([^"\s]+\.[cm]?js)"?/) ||
     source.match(/"?(\$basedir\/[^"\s]+\.[cm]?js)"?/);
   return (m && m[1]) || null;
+}
+
+// Pure: the NODE_PATH a pnpm cmd-shim exports before it execs its target (its
+// `export NODE_PATH="…"` when NODE_PATH is unset, with `$basedir` left un-expanded),
+// or null when the shim sets none. pnpm puts its hoisted `node_modules/.pnpm/node_modules`
+// there, and tools that resolve through NODE_PATH, such as Tailwind's
+// `@import "tailwindcss"` under a pnpm layout, find packages only through it.
+// Exported for the offline unit test (scripts/spike-cmd-shim.mjs).
+export function parseShellShimNodePath(source) {
+  if (parseShellShimTarget(source) == null) return null;
+  const m = source.match(/export\s+NODE_PATH="([^"$]*(?:\$basedir[^"$]*)*)"/);
+  return m ? m[1] : null;
 }
 
 export function createModuleSystem({ fs, path, builtins, process, globals, nodeModules }) {
@@ -583,6 +596,10 @@ export function createModuleSystem({ fs, path, builtins, process, globals, nodeM
     const pnpmPatched = maybePatchPnpmStoreAliases(source, filename);
     if (pnpmPatched != null) source = pnpmPatched;
 
+    // libsql's native addon has no wasm32 build: give it node:sqlite's SQLite (see libsql-patch.js).
+    const libsqlPatched = maybePatchLibsqlNative(source, filename);
+    if (libsqlPatched != null) source = libsqlPatched;
+
     // Bun-style zero-config TypeScript/JSX: strip types + lower JSX synchronously
     // for `.ts`/`.tsx`/`.mts`/`.cts`/`.jsx` before the ESM pass sees the source.
     // A no-op (returns null) for plain JS and for `.ts` files that contain no
@@ -820,7 +837,8 @@ export function createModuleSystem({ fs, path, builtins, process, globals, nodeM
     // Expand pnpm's `$basedir` (= the shim's dir) and collapse `..` for the VFS.
     target = target.replace(/\$basedir/g, path.dirname(file));
     target = target.startsWith("/") ? path.resolve(target) : path.resolve(path.dirname(file), target);
-    return target;
+    const nodePath = parseShellShimNodePath(src);
+    return { target, nodePath: nodePath && nodePath.replace(/\$basedir/g, path.dirname(file)) };
   }
 
   // The main module's top-level-await promise while it is still pending, else null.
@@ -835,8 +853,14 @@ export function createModuleSystem({ fs, path, builtins, process, globals, nodeM
     if (r.builtin) return load(abs, dir); // degenerate: entry is a builtin id
     // Unwrap a pnpm/cmd-shim bin to the real .js it wraps, then run THAT as main.
     // Node's argv[1] for a bin is the resolved .js (not the shim), so mirror it.
-    const shimTarget = resolveCmdShim(realpath(r.id));
+    const shim = resolveCmdShim(realpath(r.id));
+    const shimTarget = shim && shim.target;
     if (shimTarget && shimTarget !== realpath(r.id)) {
+      // What the shim exports before its exec: its NODE_PATH, ahead of one already set.
+      if (shim.nodePath) {
+        const prev = process.env.NODE_PATH;
+        process.env.NODE_PATH = prev ? shim.nodePath + ":" + prev : shim.nodePath;
+      }
       try {
         if (Array.isArray(process.argv) && process.argv[1] === entry) process.argv[1] = shimTarget;
       } catch {}
