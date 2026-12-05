@@ -2413,8 +2413,9 @@ through host `WebAssembly`. Gotchas when touching them:
   through `__oc_def`) but it broke Vite's SSR module runner, which asserts `'default' in mod`
   for externalized CJS deps (`analyzeImportedModDifference`) → "Named export 'default' not
   found. The requested module 'cssesc' is a CommonJS module…" on astro.
-- **libSQL is intentionally not a template** — local `@libsql/client` is a native
-  N-API addon (no wasm32) and `/web` is remote-only; neither is a self-contained in-VM DB.
+- **libSQL is not a template, but local `@libsql/client` runs** — its native addon has no
+  wasm32 build, so `packages/runtime/libsql-patch.js` rewrites libsql's `requireNative()`
+  destructure to an implementation on node:sqlite. Gated by `scripts/spike-libsql.mjs`.
 - **Gated by `scripts/spike-sqlite.mjs` + `scripts/spike-pglite.mjs`** (net tier in
   `run-spikes.mjs`; PGlite gets a longer timeout). Both stay `experimental` until green.
 - **`bun:sqlite` is a fourth, different thing** — same idea (a wasm SQL engine over the

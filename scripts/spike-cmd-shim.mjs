@@ -7,8 +7,13 @@
 // `parseShellShimTarget`). Regression guard for the "SyntaxError: missing )
 // after argument list" crash when the shim was (wrongly) compiled as JavaScript.
 //
-//   run:  node scripts/spike-cmd-shim.mjs   (pure — no kernel, no network)
-import { parseShellShimTarget } from "../packages/runtime/module.js";
+// The shim also exports NODE_PATH (pnpm's hoisted node_modules/.pnpm/node_modules)
+// before its exec, and runMain() applies that too: the last section runs a shim in
+// the VM and reads process.env.NODE_PATH from the program it wraps.
+//
+//   run:  node scripts/spike-cmd-shim.mjs   (offline; the last section boots the Wasm VFS)
+import { parseShellShimTarget, parseShellShimNodePath } from "../packages/runtime/module.js";
+import { bootSpikeKernel, writeProject } from "./lib/spike-harness.mjs";
 
 let pass = 0;
 let fail = 0;
@@ -59,6 +64,53 @@ check("no shebang", parseShellShimTarget("exec node foo.js\n"), null);
 check("python shebang", parseShellShimTarget("#!/usr/bin/python\nprint(1)\n"), null);
 check("shell but no js target", parseShellShimTarget("#!/bin/sh\necho hello\n"), null);
 check("non-string", parseShellShimTarget(null), null);
+
+// The shim pnpm 10+ writes: NODE_PATH exported before the exec, alone when it was
+// unset and ahead of the caller's otherwise.
+const PNPM_NUXT_SHIM = `#!/bin/sh
+basedir=$(dirname "$(echo "$0" | sed -e 's,\\\\,/,g')")
+
+case \`uname\` in
+    *CYGWIN*) basedir=\`cygpath -w "$basedir"\`;;
+esac
+
+if [ -z "$NODE_PATH" ]; then
+  export NODE_PATH="/app/node_modules/.pnpm/nuxt@4.7.0/node_modules/nuxt/bin/node_modules:/app/node_modules/.pnpm/node_modules"
+else
+  export NODE_PATH="/app/node_modules/.pnpm/nuxt@4.7.0/node_modules/nuxt/bin/node_modules:/app/node_modules/.pnpm/node_modules:$NODE_PATH"
+fi
+if [ -x "$basedir/node" ]; then
+  exec "$basedir/node"  "$basedir/../tool/bin/tool.js" "$@"
+else
+  exec node  "$basedir/../tool/bin/tool.js" "$@"
+fi
+`;
+
+console.log("── parseShellShimNodePath ──");
+check(
+  "pnpm shim with NODE_PATH",
+  parseShellShimNodePath(PNPM_NUXT_SHIM),
+  "/app/node_modules/.pnpm/nuxt@4.7.0/node_modules/nuxt/bin/node_modules:/app/node_modules/.pnpm/node_modules",
+);
+check("pnpm v9 shim without NODE_PATH", parseShellShimNodePath(PNPM_VITE_SHIM), null);
+check("node bin", parseShellShimNodePath('#!/usr/bin/env node\nprocess.env.NODE_PATH = "x"\n'), null);
+
+console.log("── NODE_PATH in the VM ──");
+const { kernel, out } = await bootSpikeKernel();
+writeProject(kernel, "/app", {
+  "node_modules/.bin/tool": PNPM_NUXT_SHIM,
+  "node_modules/tool/bin/tool.js": "console.log('NODE_PATH=' + process.env.NODE_PATH);\n",
+});
+async function nodePathSeen(env) {
+  const before = out.length;
+  const pid = kernel.launch("node", ["/app/node_modules/.bin/tool"], { cwd: "/app", env: { HOME: "/home/user", PATH: "/bin", ...env } });
+  await new Promise((resolve) => { kernel.procs.get(pid).onExit = resolve; });
+  const m = out.slice(before).join("").match(/NODE_PATH=(.*)/);
+  return m ? m[1] : null;
+}
+const SHIM_NODE_PATH = "/app/node_modules/.pnpm/nuxt@4.7.0/node_modules/nuxt/bin/node_modules:/app/node_modules/.pnpm/node_modules";
+check("unset NODE_PATH -> the shim's", await nodePathSeen({}), SHIM_NODE_PATH);
+check("set NODE_PATH -> the shim's, then the caller's", await nodePathSeen({ NODE_PATH: "/opt/lib" }), SHIM_NODE_PATH + ":/opt/lib");
 
 const ok = fail === 0;
 console.log(`\nRESULT: ${ok ? `PASS — ${pass} cases` : `FAIL — ${fail}/${pass + fail} cases`}`);
