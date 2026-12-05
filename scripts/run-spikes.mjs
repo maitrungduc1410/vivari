@@ -558,6 +558,10 @@ const SPIKES = [
   // The shipped Nuxt template (Nuxt 4, Vite 8): renders, serves the Vite client,
   // and pushes a js-update over the HMR socket on save. Its graduation gate.
   { name: "nuxt", file: "spike-nuxt.mjs", net: true, vendor: VENDORS.locks, timeout: 600000 },
+  // The shipped Hamur template (a Bun framework): `bun install`, `bun run dev`, GET /.
+  // Red until the Bun shim gaps in #74 close; the template stays experimental until
+  // this passes. No `vendor`: Hamur is not in the lock COVERAGE.
+  { name: "hamur", file: "spike-hamur.mjs", net: true, needsWasm: true, timeout: 600000 },
   // Python: the WSGI/ASGI bridge + the seven Python templates, driven against real
   // Pyodide. Kernel-free by necessity (bootPyodide can't be reached from Node —
   // see the header of the spike), so it proves Python semantics and protocol
