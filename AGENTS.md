@@ -240,7 +240,7 @@ packages/
                           (install/dev/port/entry) + full source, inline (NOT a scaffolder
                           run in-VM). Spans React/Vue/Svelte/Solid/Qwik/Preact/Lit, Express/
                           Nest/Fastify/Koa/Hono/h3/Nitro, Next/Nuxt/SvelteKit/Astro/React
-                          Router, Tailwind+shadcn, TanStack Router, Vitest, the Bun family
+                          Router/Hamur, Tailwind+shadcn, TanStack Router, Vitest, the Bun family
                           (serve/routes/websocket/react), Docusaurus/VitePress/Rspress/Slidev
                           (Starlight installs with --ignore-scripts — see its section),
                           Rsbuild/webpack/Angular, the sqlite/pglite/trpc/monorepo showcases, and
