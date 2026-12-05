@@ -12266,6 +12266,20 @@ window. The spike models the restart with two `loadSw()` sharing one cache store
 is served by the kernel's tab after a restart (red without the change), and a host remembered
 from a tab that has since closed is pruned rather than routed to.
 
+### A preview's redirect to its own root stays in the preview
+
+#58 keeps a frame a preview navigates to a root path in that preview, by the navigation's
+referrer. A redirect keeps the referrer of the navigation that started it, so a guest's
+`302 Location: /todos` (h3's `sendRedirect`, the end of every OAuth callback) on a
+navigation the studio started, by setting the frame's `src`, carried the studio's referrer,
+reached the network, and the frame loaded the embedding page inside itself. `servePreview`
+now rewrites such a `Location` itself, when it stripped the prefix (the same condition as
+`x-forwarded-prefix`): a root path, or an absolute URL on the guest's own port at a loopback
+address, goes under `/preview/<port>`. A `Location` that already has the prefix (a framework
+that reads `x-forwarded-prefix`), a relative one, another site's, another port's and a
+protocol-relative one are left alone.
+
+Gate: the redirect block in `scripts/spike-sw-multitab.mjs`, 10 cases, 5 of which fail without it.
 ### A process's `Request` keeps its forbidden headers: Nuxt sessions survive a request
 
 The `Request` a process sees is the Worker's, and a browser's request guard drops the
