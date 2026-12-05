@@ -3,6 +3,16 @@
 From 1.1.0 on, entries are generated from [changesets](https://github.com/changesets/changesets).
 `@vivari/core` and `@vivari/react` are released together under the same version.
 
+## 1.3.12
+
+### Patch Changes
+
+- [#67](https://github.com/maitrungduc1410/vivari/pull/67) [`1e0782f`](https://github.com/maitrungduc1410/vivari/commit/1e0782f5915e2715730079f3f322aaf2b55a7d72) Thanks [@atinux](https://github.com/atinux)! - A pnpm bin run through its `node_modules/.bin` shim sees the `NODE_PATH` the shim exports, as it does in Node: pnpm's hoisted `node_modules/.pnpm/node_modules`, ahead of a `NODE_PATH` already set. The loader runs the `.js` a shell shim execs without the shim, and dropped that export, so a package that only resolves through it was missing. Tailwind CSS resolves `@import "tailwindcss"` through `NODE_PATH`, so a Nuxt UI project whose `tailwindcss` comes from `@nuxt/ui`'s peer, such as [atidone](https://github.com/atinux/atidone), failed every page of `nuxt dev` with "Can't resolve 'tailwindcss'".
+
+- [#66](https://github.com/maitrungduc1410/vivari/pull/66) [`1f69a34`](https://github.com/maitrungduc1410/vivari/commit/1f69a3435ec2f556102b26036b42f36d38e26f48) Thanks [@atinux](https://github.com/atinux)! - `@libsql/client` opens local `file:` and `:memory:` databases, on the SQLite node:sqlite gives the VM. libsql's native addon has no wasm32 build, so its first import failed with "Neon: unsupported Linux architecture: wasm32": drizzle's `drizzle-orm/libsql`, and NuxtHub's default SQLite database in `nuxt dev`, crashed the server before it served a page ("worker exited with code 1"). libsql's own JavaScript, and everything above it, runs unchanged. Embedded replicas (`syncUrl`), encryption, `authorizer()` and `loadExtension()` need libSQL's engine and throw an error that says so.
+
+- [#68](https://github.com/maitrungduc1410/vivari/pull/68) [`0cfcf50`](https://github.com/maitrungduc1410/vivari/commit/0cfcf507bd582ca842ba38ca82f1b90496e64dd9) Thanks [@atinux](https://github.com/atinux)! - A `Request` a process builds keeps every header it is given, as Node's does, including the ones a browser's `Request` drops because the Fetch spec forbids a page to set them (`Cookie`, `Host`, `Origin`, `Referer`, `Content-Length`, …). A server that turns its request into a web `Request` read no `Cookie` on it: Nuxt's `useSession()`, which nuxt-auth-utils' `setUserSession()` uses, started a new session on every request, so a login lasted one response and every page after it answered 401.
+
 ## 1.3.11
 
 ### Patch Changes
