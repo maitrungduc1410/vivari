@@ -12266,3 +12266,25 @@ window. The spike models the restart with two `loadSw()` sharing one cache store
 is served by the kernel's tab after a restart (red without the change), and a host remembered
 from a tab that has since closed is pruned rather than routed to.
 
+### `@libsql/client`'s local databases run on node:sqlite's SQLite
+
+`libsql`, the engine behind `@libsql/client`'s `file:` and `:memory:` URLs (and so behind
+`drizzle-orm/libsql` and NuxtHub's default SQLite database in `nuxt dev`), loads a native
+N-API addon with `requireNative()`. It has no wasm32 build, so its first import failed with
+`Neon: unsupported Linux architecture: wasm32`, and a Nitro dev server that imports it at
+startup exited with code 1 before serving a page. libSQL was kept out of the templates for
+that reason, when the VM had no SQLite engine of its own; node:sqlite now gives it one.
+
+`packages/runtime/libsql-patch.js` rewrites libsql's `index.js` and `promise.js` at load time
+so the destructure that ends in `} = requireNative();` takes the addon's surface (open, exec,
+prepare, run, get, rows, columns, raw, safe integers) from a small implementation on
+`node:sqlite` instead. libsql's own `Database`, `Statement` and `SqliteError`, and everything
+above them, run unchanged; errors carry the SQLite code names libSQL gives them
+(`SQLITE_CONSTRAINT_UNIQUE`), BLOBs come back as Buffers, and the connection keeps SQLite's
+defaults (foreign keys off, double-quoted strings on) where node:sqlite changes them. What
+needs libSQL's engine says so: embedded replicas (`syncUrl`), encryption, `authorizer()` and
+`loadExtension()`. `@libsql/client/web`, a remote Turso server, was never affected.
+
+Gate: `scripts/spike-libsql.mjs` (net tier) installs `@libsql/client` and `drizzle-orm`,
+writes and reads a file database through the client, drizzle and `libsql/promise`, and reads
+it back from a second process.

@@ -11,6 +11,7 @@ import { transpileEsm, transpileEsmLive, rewriteCjsDynamicImport } from "./esm.j
 import { fileUrlSpecifierToPath } from "./file-url.js";
 import { maybePatchEsbuildInProcess } from "./esbuild-inproc-patch.js";
 import { maybePatchPnpmStoreAliases } from "./toolchain-shims.js";
+import { maybePatchLibsqlNative } from "./libsql-patch.js";
 import { maybeTranspileTypeScript } from "./typescript-transform.js";
 // The native-addon message. It is in builtins/ next to the rest of the
 // "impossible in a browser, here is what to use instead" catalogue, and that file
@@ -582,6 +583,10 @@ export function createModuleSystem({ fs, path, builtins, process, globals, nodeM
 
     const pnpmPatched = maybePatchPnpmStoreAliases(source, filename);
     if (pnpmPatched != null) source = pnpmPatched;
+
+    // libsql's native addon has no wasm32 build: give it node:sqlite's SQLite (see libsql-patch.js).
+    const libsqlPatched = maybePatchLibsqlNative(source, filename);
+    if (libsqlPatched != null) source = libsqlPatched;
 
     // Bun-style zero-config TypeScript/JSX: strip types + lower JSX synchronously
     // for `.ts`/`.tsx`/`.mts`/`.cts`/`.jsx` before the ESM pass sees the source.
