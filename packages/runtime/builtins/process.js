@@ -379,6 +379,64 @@ export function createProcess({ pid = 1, ppid = 0, argv = [], env = {}, cwd = "/
     memoryUsage,
     cpuUsage,
     resourceUsage,
+    // Node's diagnostic report, as far as it describes this process. Libraries read
+    // its header to learn the C library: detect-libc's familySync() and versionSync()
+    // look for `glibcVersionRuntime` (after /usr/bin/ldd, whose stub here prints no
+    // "GNU C Library"), and sharp builds its binary's name from the answer. Without a
+    // report that was `linuxnull-wasm32`, which no sharp package is published for.
+    // 2.35 is the glibc the VM's /etc/os-release (Ubuntu 22.04) and ldd stub name.
+    report: {
+      compact: false,
+      directory: "",
+      filename: "",
+      reportOnFatalError: false,
+      reportOnSignal: false,
+      reportOnUncaughtException: false,
+      excludeNetwork: false,
+      signal: "SIGUSR2",
+      getReport(err) {
+        const now = new Date();
+        return {
+          header: {
+            reportVersion: 5,
+            event: "JavaScript API",
+            trigger: "GetReport",
+            filename: null,
+            dumpEventTime: now.toISOString(),
+            dumpEventTimeStamp: String(now.getTime()),
+            processId: pid,
+            threadId: 0,
+            cwd: _cwd,
+            commandLine: ["node", ...argv],
+            nodejsVersion: "v24.18.0",
+            glibcVersionRuntime: "2.35",
+            glibcVersionCompiler: "2.28",
+            wordSize: 32,
+            arch: "wasm32",
+            platform: "linux",
+            componentVersions: { ...process.versions },
+            release: { ...process.release },
+            osName: "Linux",
+            osRelease: "",
+            osVersion: "",
+            osMachine: "wasm32",
+            cpus: [],
+            networkInterfaces: [],
+            host: "localhost",
+          },
+          javascriptStack: { message: err ? String(err) : "No stack.", stack: err && err.stack ? String(err.stack).split("\n").slice(1) : [] },
+          javascriptHeap: {},
+          libuv: [],
+          workers: [],
+          environmentVariables: { ...env },
+          userLimits: {},
+          sharedObjects: [],
+        };
+      },
+      writeReport() {
+        return "";
+      },
+    },
     stdout: asTerminal(sized(makeStream(stdout, 1))),
     stderr: asTerminal(sized(makeStream(stderr, 2))),
     stdin: { fd: 0, on() {}, once() {}, read: () => null, isTTY: false },

@@ -381,10 +381,19 @@ export default function (exports, require, module, process, internalBinding) {
 
   // --- randomness (WebCrypto-backed, synchronous) -------------------------
   const webcrypto = globalThis.crypto;
+  // Node's randomFillSync fills a view on a SharedArrayBuffer; WebCrypto's
+  // getRandomValues refuses one, as Node's own does. Emscripten's pthread builds
+  // (sharp's wasm32 one) fill random bytes straight into their shared Wasm memory
+  // with randomFillSync, and Rust's hash maps seed themselves from it, so the refusal
+  // became a panic in resvg: a shared view is filled through a scratch buffer.
+  const isShared = (b) => typeof SharedArrayBuffer === "function" && b instanceof SharedArrayBuffer;
   function fillRandom(view) {
     const u8 = view instanceof Uint8Array ? view : new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+    const shared = isShared(u8.buffer);
     for (let off = 0; off < u8.length; off += 65536) {
-      webcrypto.getRandomValues(u8.subarray(off, Math.min(off + 65536, u8.length)));
+      const chunk = u8.subarray(off, Math.min(off + 65536, u8.length));
+      if (shared) chunk.set(webcrypto.getRandomValues(new Uint8Array(chunk.length)));
+      else webcrypto.getRandomValues(chunk);
     }
     return view;
   }

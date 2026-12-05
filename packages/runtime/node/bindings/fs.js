@@ -23,6 +23,8 @@ import { describeCode, errnoFor } from "./uv-errors.js";
 const S_IFDIR = 0o040000;
 const S_IFREG = 0o100000;
 const S_IFLNK = 0o120000;
+const S_IFCHR = 0o020000;
+const S_IFIFO = 0o010000;
 
 // libuv dirent kinds — must match internalBinding('constants').fs.
 const UV_DIRENT_UNKNOWN = 0;
@@ -127,7 +129,25 @@ export function createFsBinding({ sys: rawSys, process }) {
     utimes: (p, a, m, follow) => (rawSys.utimes ? rawSys.utimes(R(p), a, m, follow) : nosys()),
     fchmod: (fd, mode) => (rawSys.fchmod ? rawSys.fchmod(fd, mode) : nosys()),
     futimes: (fd, a, m) => (rawSys.futimes ? rawSys.futimes(fd, a, m) : nosys()),
+    // fds 0-2 are the process's stdio, which the VFS (whose fds start at 3) has never
+    // heard of, so it answered EBADF for them. Node stats them as what they are, a
+    // terminal (a character device) or a pipe, and writes to 1 and 2 go to stdout and
+    // stderr. Emscripten's Node runtime stats all three while it sets up stdio (sharp's
+    // wasm32 build is one), and its printErr writes to fd 2: the EBADF stopped the
+    // module before it initialized. Reading fd 0 is left to the VFS: stdin arrives as
+    // events on process.stdin, not as a file.
+    fstat: (fd) => (fd >= 0 && fd <= 2 ? stdioStat(fd) : rawSys.fstat(fd)),
+    fdWrite: (fd, bytes, pos) => {
+      if (fd !== 1 && fd !== 2) return rawSys.fdWrite(fd, bytes, pos);
+      (fd === 1 ? process.stdout : process.stderr).write(globalThis.Buffer.from(bytes));
+      return bytes.length;
+    },
   };
+  function stdioStat(fd) {
+    const stream = fd === 0 ? process.stdin : fd === 1 ? process.stdout : process.stderr;
+    const tty = !!(stream && stream.isTTY);
+    return { kind: tty ? "chr" : "fifo", mode: tty ? 0o620 : 0o600, size: 0, ino: 0, nlink: 1, mtimeMs: 0, atimeMs: 0 };
+  }
 
   // Read a whole file through the chunked fd layer (open + read loop + close),
   // used when a file is too large for the single-shot whole-file window (EFBIG).
@@ -213,7 +233,7 @@ export function createFsBinding({ sys: rawSys, process }) {
 
   function writeStatsInto(arr, st) {
     const perm = st.mode & 0o7777;
-    const type = st.kind === "dir" ? S_IFDIR : st.kind === "symlink" ? S_IFLNK : S_IFREG;
+    const type = st.kind === "dir" ? S_IFDIR : st.kind === "symlink" ? S_IFLNK : st.kind === "chr" ? S_IFCHR : st.kind === "fifo" ? S_IFIFO : S_IFREG;
     const ms = st.mtimeMs;
     const sec = Math.floor(ms / 1000);
     const ns = Math.round((ms - sec * 1000) * 1e6);
