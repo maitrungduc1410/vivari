@@ -30,6 +30,7 @@ let vfsRef = null; // the live VFS, set as soon as it's constructed (pre-restore
 let depCache = null; // lockfile-keyed node_modules snapshot cache (P1)
 let accessRef = null; // the vfs-bound facade, shared by persistence + dep cache
 let compressionOn = false; // whole-file lazy compression gate (URL ?compress=1)
+let depCacheOn = true; // BootOptions.depCache: false leaves vv-depcache/ uncreated
 const queue = []; // messages that arrive before the VFS finishes booting
 
 // Apply the current compression gate to the VFS. Guarded so an older wasm build
@@ -181,6 +182,11 @@ self.onmessage = (event) => {
   if (d && d.type === "fs-set-compression") {
     compressionOn = !!d.on;
     applyCompression();
+    return;
+  }
+  // Like the compression gate, it arrives before the dependency cache is opened below.
+  if (d && d.type === "fs-set-depcache") {
+    depCacheOn = d.on !== false;
     return;
   }
   if (server) handle(d);
@@ -436,7 +442,7 @@ async function createOpfsDepStorage() {
   // lockfile. Independent of the write-behind mirror above — if it fails to
   // initialize we simply have no dep cache (installs run as before).
   try {
-    if (typeof navigator !== "undefined" && navigator.storage && navigator.storage.getDirectory) {
+    if (depCacheOn && typeof navigator !== "undefined" && navigator.storage && navigator.storage.getDirectory) {
       const storage = await createOpfsDepStorage();
       depCache = await createDepCache({ access: accessRef, storage });
       post("log", { line: "  [depcache] ready", cls: "muted" });
