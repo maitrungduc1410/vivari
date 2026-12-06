@@ -17,6 +17,7 @@ const server = new FsServer(vfs);
 // so the kernel can free the scratch file. Kept in step so headless spikes exercise
 // the same body lifetime the browser does.
 server.onBodyConsumed = (path) => parentPort.postMessage({ type: "fetch-body-consumed", path });
+server.onHostWatch = (events) => parentPort.postMessage({ type: "fs-host-watch", events });
 
 // A vfs-bound facade for the dependency cache (mirror of buildAccess in the
 // browser fs-worker). Headless has no OPFS, so the snapshot store is an in-memory
@@ -82,6 +83,17 @@ parentPort.on("message", (msg) => {
       break;
     case "fs": // the kernel's own doorbell (processes use their MessagePort)
       server.service(msg.client);
+      break;
+    case "fs-host-watch-add":
+      server.addHostWatch(msg.id, msg.path, !!msg.recursive);
+      break;
+    case "fs-host-watch-remove":
+      server.removeHostWatch(msg.id);
+      break;
+    case "fs-flush":
+      // No OPFS here, so nothing is ever persisted; answer so an awaited flush settles.
+      if (msg.id !== undefined)
+        parentPort.postMessage({ type: "fs-flush-ok", id: msg.id, result: { persisted: false, files: 0, bytes: 0, cachePending: 0 } });
       break;
     case "fs-write-large":
       try {
@@ -165,6 +177,7 @@ parentPort.on("message", (msg) => {
       (async () => {
         try {
           const result = await restoreTreeOp(buildAccess(vfs), msg.bytes, msg.dir);
+          server.notifyWatch(msg.dir, "rename");
           parentPort.postMessage({ type: "fs-restore-ok", id: msg.id, result });
         } catch (err) {
           parentPort.postMessage({ type: "fs-restore-err", id: msg.id, error: String(err?.message || err), code: err?.code });
@@ -175,6 +188,7 @@ parentPort.on("message", (msg) => {
       depCacheReady.then(async () => {
         try {
           const count = depCache ? await depCache.restore(msg.key, msg.dir) : 0;
+          if (count) server.notifyWatch(msg.dir, "rename");
           parentPort.postMessage({ type: "dep-cache-restore-ok", id: msg.id, count });
         } catch (err) {
           parentPort.postMessage({ type: "dep-cache-restore-err", id: msg.id, error: String(err?.message || err) });

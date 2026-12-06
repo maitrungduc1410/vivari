@@ -251,6 +251,27 @@ export interface FsOperationOptions {
   signal?: AbortSignal;
 }
 
+/** Options for {@link FileSystemAPI.flush}. */
+export interface FlushOptions extends FsOperationOptions {
+  /**
+   * Also wait for package-manager cache files (npm/yarn/pnpm/corepack). Default
+   * `false`: after a cold install these can take minutes to drain.
+   */
+  includeCache?: boolean;
+}
+
+/** What {@link FileSystemAPI.flush} put on disk. */
+export interface FlushResult {
+  /** `false` when this instance has no persistence: nothing survives a reload. */
+  persisted: boolean;
+  /** Files written to OPFS while the flush ran. */
+  files: number;
+  /** Bytes of those files. */
+  bytes: number;
+  /** Cache files still queued (left for later unless `includeCache` was set). */
+  cachePending: number;
+}
+
 /** Options for {@link Vivari.mount}. */
 export interface MountOptions {
   /** Directory to write the tree into. Default `"/"`. */
@@ -346,8 +367,9 @@ export type PortKind = "open" | "close";
  *   only once the port really serves; point an iframe at `url` here.
  * - `port` — the raw bind/unbind, with no serving check. Fires before
  *   `server-ready` for the same port, and again with `"close"` when it goes away.
- * - `fs-change` — something under the VFS changed. Coalesce these; a single
- *   install fires thousands.
+ * - `fs-change` — something under the VFS changed, whoever changed it (the page
+ *   or a process in the VM). Backed by a watch on `/` that runs only while a
+ *   listener is attached. Coalesce these; a single install fires thousands.
  * - `connection` — a process opened a TCP connection to a server in another.
  *   Fires before either end can send anything, so it arrives ahead of any output
  *   the server prints about the connection.

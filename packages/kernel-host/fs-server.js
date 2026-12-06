@@ -97,6 +97,9 @@ const O_TRUNC = 0o1000;
 // Kernel._fetchCachePath — asserted by the fetch-body-lifetime spike. Reads under
 // this prefix are reported via onBodyConsumed so the kernel can free them.
 const FETCH_BODY_PREFIX = "/var/cache/vv-fetch/";
+// How long host-watch events gather before they go to the page in one message.
+const HOST_WATCH_BATCH_MS = 16;
+
 const isFetchBody = (p) => typeof p === "string" && p.startsWith(FETCH_BODY_PREFIX);
 
 export class FsServer {
@@ -126,6 +129,17 @@ export class FsServer {
     // nothing, and a mutation under an unwatched top-level dir is ~O(1).
     this.watches = new Map();
     this.watchesByTop = new Map(); // top segment -> Map<key, watch>
+    // Host watches (the SDK's fs.watch / "fs-change"). Same maps as the process
+    // watches above, flagged `host` and without a port: the page has no SAB
+    // client here, so its events are batched and handed to `onHostWatch(events)`,
+    // which the FS worker posts to the kernel. Batching matters because one
+    // `npm install` is thousands of writes, and a page message per write would
+    // cost more than the writes. Within one batch a path is reported once per
+    // watch; "rename" wins over "change", since an entry that appeared and was
+    // then written is news about its existence.
+    this.onHostWatch = null;
+    this.hostBatch = new Map(); // `${id}\0${path}` -> { id, path, kind }
+    this.hostTimer = null;
     // SQLite's advisory locks (OP_FILE_LOCK). Here because this thread services
     // every process's fs traffic one request at a time, so the table is atomic
     // without any locking of its own — see file-locks.js.
@@ -180,6 +194,46 @@ export class FsServer {
     bucket.set(key, w);
   }
 
+  // A watch for the host page, keyed apart from every process's watches.
+  addHostWatch(id, path, recursive) {
+    const key = "host:" + id;
+    const top = firstSeg(path);
+    const w = { clientId: null, watchId: id, path, recursive, port: null, top, host: true };
+    this.watches.set(key, w);
+    let bucket = this.watchesByTop.get(top);
+    if (!bucket) this.watchesByTop.set(top, (bucket = new Map()));
+    bucket.set(key, w);
+  }
+
+  removeHostWatch(id) {
+    const key = "host:" + id;
+    const w = this.watches.get(key);
+    if (w) this._deleteWatch(key, w);
+  }
+
+  _queueHost(id, path, kind) {
+    const key = id + "\0" + path;
+    const prev = this.hostBatch.get(key);
+    if (prev) {
+      if (kind === "rename") prev.kind = "rename";
+    } else {
+      this.hostBatch.set(key, { id, path, kind });
+    }
+    if (this.hostTimer === null) this.hostTimer = setTimeout(() => this.flushHostWatch(), HOST_WATCH_BATCH_MS);
+  }
+
+  // Deliver whatever is batched now. Also called by the timer.
+  flushHostWatch() {
+    if (this.hostTimer !== null) {
+      clearTimeout(this.hostTimer);
+      this.hostTimer = null;
+    }
+    if (this.hostBatch.size === 0) return;
+    const events = [...this.hostBatch.values()];
+    this.hostBatch.clear();
+    if (this.onHostWatch) this.onHostWatch(events);
+  }
+
   removeWatch(clientId, watchId) {
     const key = clientId + ":" + watchId;
     const w = this.watches.get(key);
@@ -216,6 +270,10 @@ export class FsServer {
         else if (rel.indexOf("/") === -1) filename = rel; // direct child
         else if (w.recursive) filename = rel; // nested, recursive watch
         else continue; // nested but non-recursive: ignore
+        if (w.host) {
+          this._queueHost(w.watchId, path, event);
+          continue;
+        }
         try {
           w.port.postMessage({ type: "fs-watch", watchId: w.watchId, event, filename });
         } catch {
@@ -335,9 +393,20 @@ export class FsServer {
         return encodeString(vfs.readdir(s(0)).join("\n"));
       case OP_MKDIR: {
         const path = s(0);
-        vfs.mkdir(path, (flags & FLAG_RECURSIVE) !== 0);
+        const recursive = (flags & FLAG_RECURSIVE) !== 0;
+        // A recursive mkdir can create several directories; a watcher on any of
+        // their parents has to hear about the one in its own directory, so find
+        // which ones are new before creating them (only if someone could listen).
+        let created = null;
+        if (recursive && this.couldNotify(path)) {
+          created = [];
+          for (let d = path; d.length > 1 && !vfs.exists(d); d = d.slice(0, d.lastIndexOf("/")) || "/")
+            created.push(d);
+        }
+        vfs.mkdir(path, recursive);
         if (p) p.onWrite(path);
-        this.notifyWatch(path, "rename");
+        if (created) for (const d of created.reverse()) this.notifyWatch(d, "rename");
+        else this.notifyWatch(path, "rename");
         return EMPTY;
       }
       case OP_STAT:

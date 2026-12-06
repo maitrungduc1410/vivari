@@ -649,6 +649,9 @@ let kernel = null;
 // dependency-cache round-trips (depCacheHas/Save/Restore) are reachable from the
 // project/demo run helpers and the process-exit snapshot hook. Set in boot().
 let kernelFsRef = null;
+// Host watches the page asked for, by its id. Kept so one added before the FS
+// worker is up still reaches it.
+const hostWatches = new Map();
 const listening = new Set();
 // Ports already probed for the SDK's `serving` announcement. A dev server binds,
 // closes and rebinds several times while starting, so each of those emits a
@@ -1574,6 +1577,10 @@ async function boot() {
   await fsReady;
   const kernelFs = createKernelFs(fsWorker);
   kernelFsRef = kernelFs;
+  // Host watches (the SDK's fs.watch / "fs-change"): the FS worker sees every
+  // mutation, process writes included, and hands them over batched.
+  kernelFs.fs.setHostWatchHandler((events) => post("vv-fs-watch", { events }));
+  for (const [id, w] of hostWatches) kernelFs.fs.hostWatch(id, w.path, w.recursive);
   onKernelFsMessage = kernelFs.onMessage;
   post("log", { line: `  [boot] file system ready (+${Date.now() - t0}ms).`, dim: true });
   // OPFS restore (the long pole) is done; the remaining steps before the UI
@@ -3012,6 +3019,34 @@ self.onmessage = async (event) => {
         post("vv-reply", { reqId: m.reqId, ok: true, restored });
       } catch (err) {
         post("vv-reply", { reqId: m.reqId, ok: false, error: errMsg(err) });
+      }
+    })();
+    return;
+  }
+
+  // Vivari fs.watch(): register/drop a host watch in the FS worker. Fire and
+  // forget; events come back as `vv-fs-watch` tagged with the page's id.
+  if (m.type === "vv-watch-add") {
+    const w = { path: String(m.path || "/"), recursive: m.recursive !== false };
+    hostWatches.set(m.id, w);
+    if (kernelFsRef) kernelFsRef.fs.hostWatch(m.id, w.path, w.recursive);
+    return;
+  }
+  if (m.type === "vv-watch-remove") {
+    hostWatches.delete(m.id);
+    if (kernelFsRef) kernelFsRef.fs.hostUnwatch(m.id);
+    return;
+  }
+
+  // Vivari fs.flush(): wait until the OPFS mirror holds every write so far.
+  if (m.type === "vv-fs-flush") {
+    if (!kernelFsRef) { replyNotReady(m.reqId); return; }
+    (async () => {
+      try {
+        const result = await kernelFsRef.fs.flush({ includeCache: !!m.includeCache });
+        post("vv-reply", { reqId: m.reqId, ok: true, ...result });
+      } catch (err) {
+        replyErr(m.reqId, err);
       }
     })();
     return;

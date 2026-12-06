@@ -10,7 +10,7 @@
 
 import { KernelBridge, TEARDOWN_MESSAGE, isCrossOriginIsolated } from "./bridge.js";
 import { VivariError, VivariFsError, isFsErrorCode, toErrorCode } from "./errors.js";
-import { FileSystemAPI } from "./fs.js";
+import { FileSystemAPI, type FSWatcher } from "./fs.js";
 import { mountTree } from "./mount.js";
 import { VivariProcess } from "./process.js";
 import type {
@@ -63,6 +63,7 @@ export class Vivari {
   private execSeq = 1;
   private readonly listeners = new Map<string, Set<AnyListener>>();
   private torndown = false;
+  private fsChangeWatch: FSWatcher | null = null;
 
   private constructor(bridge: KernelBridge) {
     this.internal = bridge;
@@ -95,11 +96,6 @@ export class Vivari {
     bridge.on("port-close", (m: KernelMessage) => {
       const port = m.port as number;
       this.emit("port", port, "close", bridge.previewUrlFor(port));
-    });
-    bridge.on("vv-fs-changed", (m: KernelMessage) => {
-      const path = m.path as string;
-      if (typeof path !== "string") return;
-      this.emit("fs-change", { kind: m.kind === "rename" ? "rename" : "change", path });
     });
     bridge.on("error", (m: KernelMessage) => {
       this.emit("error", new VivariError("ERR_WORKER", (m.message as string) || "kernel error"));
@@ -347,8 +343,10 @@ export class Vivari {
     let set = this.listeners.get(event);
     if (!set) this.listeners.set(event, (set = new Set()));
     set.add(listener as AnyListener);
+    this.syncFsChangeWatch();
     const off = () => {
       set.delete(listener as AnyListener);
+      this.syncFsChangeWatch();
       options.signal?.removeEventListener("abort", off);
     };
     if (options.signal?.aborted) off();
@@ -359,6 +357,19 @@ export class Vivari {
   /** Unsubscribe a listener registered with {@link on}. */
   off<E extends keyof VivariEventMap>(event: E, listener: VivariListener<E>): void {
     this.listeners.get(event)?.delete(listener as AnyListener);
+    this.syncFsChangeWatch();
+  }
+
+  // "fs-change" is a root watch held only while someone listens, so an instance
+  // nobody asks about pays nothing for an install's thousands of writes.
+  private syncFsChangeWatch(): void {
+    const want = !this.torndown && (this.listeners.get("fs-change")?.size ?? 0) > 0;
+    if (want && !this.fsChangeWatch) {
+      this.fsChangeWatch = this.fs.watch("/", (event) => this.emit("fs-change", event));
+    } else if (!want && this.fsChangeWatch) {
+      this.fsChangeWatch.close();
+      this.fsChangeWatch = null;
+    }
   }
 
   /**
@@ -409,6 +420,7 @@ export class Vivari {
     this.torndown = true;
     this.internal.destroy();
     this.listeners.clear();
+    this.fsChangeWatch = null; // closed by the teardown message
   }
 
   private emit<E extends keyof VivariEventMap>(event: E, ...args: VivariEventMap[E]): void {

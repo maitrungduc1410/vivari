@@ -72,8 +72,30 @@ function handle(msg) {
         post("fs-write-batch-err", { id: msg.id, error: String(err?.message || err) });
       }
       break;
-    case "fs-flush": // page is hiding — best-effort force the mirror to disk
-      if (server && server.persistence) server.persistence.flush();
+    case "fs-flush":
+      // Without an id: the page is hiding, best-effort and nobody waits. With one:
+      // the SDK's fs.flush(), which awaits the reply.
+      if (msg.id === undefined) {
+        if (server && server.persistence) server.persistence.flush();
+        break;
+      }
+      (async () => {
+        try {
+          const result =
+            server && server.persistence
+              ? { persisted: true, ...(await server.persistence.flush({ includeCache: !!msg.includeCache })) }
+              : { persisted: false, files: 0, bytes: 0, cachePending: 0 };
+          post("fs-flush-ok", { id: msg.id, result });
+        } catch (err) {
+          post("fs-flush-err", { id: msg.id, error: String(err?.message || err) });
+        }
+      })();
+      break;
+    case "fs-host-watch-add":
+      server.addHostWatch(msg.id, msg.path, !!msg.recursive);
+      break;
+    case "fs-host-watch-remove":
+      server.removeHostWatch(msg.id);
       break;
     case "fs-mem": {
       // Diagnostic: report the VFS's in-RAM content footprint (see the studio's
@@ -151,6 +173,8 @@ function handle(msg) {
         try {
           const onPath = server && server.persistence ? (p) => server.persistence.onWrite(p) : undefined;
           const result = await restoreTreeOp(accessRef, msg.bytes, msg.dir, onPath);
+          // The restore writes the VFS directly, past FsServer, so tell watchers here.
+          server.notifyWatch(msg.dir, "rename");
           post("fs-restore-ok", { id: msg.id, result });
         } catch (err) {
           post("fs-restore-err", { id: msg.id, error: String(err?.message || err), code: err?.code });
@@ -165,6 +189,7 @@ function handle(msg) {
           // install produced (which FsServer would have mirrored per-mutation).
           const onPath = server && server.persistence ? (p) => server.persistence.onWrite(p) : undefined;
           const count = depCache ? await depCache.restore(msg.key, msg.dir, onPath) : 0;
+          if (count) server.notifyWatch(msg.dir, "rename");
           post("dep-cache-restore-ok", { id: msg.id, count });
         } catch (err) {
           post("dep-cache-restore-err", { id: msg.id, error: String(err?.message || err) });
@@ -459,6 +484,8 @@ async function createOpfsDepStorage() {
   // cost to peak residency — and the kernel cannot see the read, which happens
   // here over the SAB.
   server.onBodyConsumed = (path) => post("fetch-body-consumed", { path });
+  // Batched host-watch events (the SDK's fs.watch), relayed by the kernel worker.
+  server.onHostWatch = (events) => post("fs-host-watch", { events });
   post("ready");
   for (const msg of queue.splice(0)) handle(msg);
 })();

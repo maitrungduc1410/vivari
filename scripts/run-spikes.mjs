@@ -153,6 +153,7 @@ const SPIKES = [
   // Drives the real opfs-persistence.js against an in-memory OPFS — no kernel, no
   // Wasm, so it runs in the earliest gate.
   { name: "opfs-delete-recreate", file: "spike-opfs-delete-recreate.mjs", net: false, timeout: 60000 },
+  { name: "opfs-flush", file: "spike-opfs-flush.mjs", net: false, timeout: 60000 },
   // Two tabs on one origin share the mirror: the index is merged per kernel under a
   // Web Lock, replaced through a staged copy, and read under the same lock at boot.
   // Same in-memory OPFS as above (scripts/lib/fake-opfs.mjs), no kernel, no Wasm.
@@ -320,6 +321,7 @@ const SPIKES = [
   // and a binary round-trips into a second kernel; damaged or path-escaping bytes are
   // refused before anything is written. needsWasm: real VFS.
   { name: "tree-snapshot", file: "spike-tree-snapshot.mjs", net: false, needsWasm: true, timeout: 120000 },
+  { name: "host-watch", file: "spike-host-watch.mjs", net: false, needsWasm: true, timeout: 120000 },
   // Terminal size: a launch size, inherited by children, changed by Kernel#resize into
   // stdout 'resize' + SIGWINCH. needsWasm: it boots a kernel.
   { name: "terminal-size", file: "spike-terminal-size.mjs", net: false, needsWasm: true, timeout: 120000 },

@@ -16,6 +16,8 @@ import type {
   FsChangeEvent,
   FsChangeKind,
   FsChangeListener,
+  FlushOptions,
+  FlushResult,
   FsOperationOptions,
   KernelMessage,
   Stats,
@@ -38,12 +40,8 @@ function isEncoding(value: unknown): value is Encoding {
   return value === "utf-8" || value === "utf8";
 }
 
-/** Does `path` sit at, or below, `base`? Used to scope a watch to a subtree. */
-function isUnder(path: string, base: string): boolean {
-  if (base === "/" || base === "") return true;
-  const root = base.replace(/\/+$/, "");
-  return path === root || path.startsWith(root + "/");
-}
+// Ids for host watches, unique within this page (each kernel only sees its own).
+let nextWatchId = 1;
 
 /**
  * A live subscription to VFS changes, from {@link FileSystemAPI.watch}. Consume it
@@ -203,11 +201,42 @@ export class FileSystemAPI {
   }
 
   /**
+   * Wait until the persistent mirror (OPFS) holds every write made so far, so a
+   * reload right after this resolves restores them.
+   *
+   * The mirror is write-behind: writes land in the VFS at once and reach OPFS a
+   * little later. Package-manager caches (npm, yarn, pnpm, corepack) drain last
+   * and are left out by default, because a cold install can queue thousands of
+   * them; pass `includeCache` to wait for those too.
+   *
+   * Resolves with what this call wrote. `persisted` is false when the instance
+   * has no persistence (no OPFS, or the headless runtime), in which case
+   * nothing will survive a reload.
+   */
+  async flush(options: FlushOptions = {}): Promise<FlushResult> {
+    const m = await this.bridge.request(
+      "vv-fs-flush",
+      { includeCache: !!options.includeCache },
+      { signal: options.signal },
+    );
+    if (m.ok === false) throw new VivariFsError(toErrorCode(m.code), "flush", "/", (m.error as string) || undefined);
+    return {
+      persisted: m.persisted === true,
+      files: (m.files as number) ?? 0,
+      bytes: (m.bytes as number) ?? 0,
+      cachePending: (m.cachePending as number) ?? 0,
+    };
+  }
+
+  /**
    * Watch `path` for changes. Returns a handle that is both a callback
    * subscription and an async iterable; close it (or abort its signal) when done.
    *
-   * The kernel reports the exact path that changed, with no coalescing — an
-   * `npm install` fires thousands of events. Debounce before touching the DOM.
+   * Every write is seen, whoever makes it: this page, or a process in the VM
+   * (`npm install`, a build, a dev server writing a cache). Events arrive in
+   * batches every ~16ms, and within one batch each path is reported once. That
+   * is still thousands of events for an install, so debounce before touching the
+   * DOM. Writes that start after `watch()` returns are covered.
    */
   watch(path: string, listener?: FsChangeListener): FSWatcher;
   watch(path: string, options: WatchOptions, listener?: FsChangeListener): FSWatcher;
@@ -235,19 +264,25 @@ export class FileSystemAPI {
       else queue.push(event);
     };
 
-    const offChange = this.bridge.on("vv-fs-changed", (m: KernelMessage) => {
-      const changed = m.path as string;
-      if (typeof changed !== "string") return;
-      const match = recursive ? isUnder(changed, base) : parentOf(changed) === base || changed === base;
-      if (!match) return;
-      emit({ kind: (m.kind as FsChangeKind) ?? "change", path: changed });
+    // The watch lives in the FS worker, which sees every mutation: the page's own
+    // writes, the kernel's, and any process's (npm, a build, a dev server). Events
+    // come back batched for all of this kernel's watches, tagged with our id.
+    const id = nextWatchId++;
+    const offChange = this.bridge.on("vv-fs-watch", (m: KernelMessage) => {
+      const events = m.events as Array<{ id: number; path: string; kind: FsChangeKind }> | undefined;
+      if (!Array.isArray(events) || closed) return;
+      for (const e of events) {
+        if (e.id === id) emit({ kind: e.kind === "rename" ? "rename" : "change", path: e.path });
+      }
     });
+    this.bridge.post("vv-watch-add", { id, path: base, recursive });
 
     const close = () => {
       if (closed) return;
       closed = true;
       offChange();
       offTeardown();
+      this.bridge.post("vv-watch-remove", { id });
       options.signal?.removeEventListener("abort", close);
       for (const waiter of waiters.splice(0)) waiter({ value: undefined, done: true });
     };
@@ -276,10 +311,4 @@ export class FileSystemAPI {
       },
     };
   }
-}
-
-/** The directory holding `path`, or `"/"` for a top-level entry. */
-function parentOf(path: string): string {
-  const slash = path.replace(/\/+$/, "").lastIndexOf("/");
-  return slash > 0 ? path.slice(0, slash) : "/";
 }

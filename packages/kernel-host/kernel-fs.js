@@ -78,6 +78,9 @@ export function createKernelFs(fsWorker) {
   fsWorker.postMessage({ type: "fs-register", client: KERNEL_CLIENT, sab });
   // Set by the Kernel via fs.setBodyConsumedHandler; see onMessage.
   let onBodyConsumed = null;
+  // Set by the embedder via fs.setHostWatchHandler: receives batched host-watch
+  // events ({ id, path, kind }[]) for watches added with fs.hostWatch.
+  let onHostWatch = null;
 
   function call(opcode, request) {
     if (request.length > data.length) {
@@ -278,8 +281,26 @@ export function createKernelFs(fsWorker) {
     });
   }
 
+  // Awaited persistence flush (the SDK's fs.flush()). Resolves with
+  // { persisted, files, bytes, cachePending }; headless answers persisted: false.
+  function flush(opts = {}) {
+    return depCacheCall("fs-flush", { includeCache: !!opts.includeCache });
+  }
+
   function onMessage(msg) {
     if (!msg) return;
+    if (msg.type === "fs-host-watch") {
+      if (onHostWatch) onHostWatch(msg.events);
+      return;
+    }
+    if (msg.type === "fs-flush-ok" || msg.type === "fs-flush-err") {
+      const p = pending.get(msg.id);
+      if (!p) return;
+      pending.delete(msg.id);
+      if (msg.type === "fs-flush-ok") p.resolve(msg.result);
+      else p.reject(new Error(msg.error || "EIO"));
+      return;
+    }
     if (msg.type === "fs-snapshot-ok" || msg.type === "fs-restore-ok") {
       const p = pending.get(msg.id);
       if (p) { pending.delete(msg.id); p.resolve(msg.result); }
@@ -411,6 +432,18 @@ export function createKernelFs(fsWorker) {
     depCacheImport,
     snapshotTree,
     restoreTree,
+    flush,
+    // Host-side watches: changes under `path` made by anyone (the page, the kernel,
+    // any process) reach the handler set below, batched. `id` is the caller's.
+    hostWatch(id, path, recursive = true) {
+      fsWorker.postMessage({ type: "fs-host-watch-add", id, path, recursive: !!recursive });
+    },
+    hostUnwatch(id) {
+      fsWorker.postMessage({ type: "fs-host-watch-remove", id });
+    },
+    setHostWatchHandler(fn) {
+      onHostWatch = fn;
+    },
     // Called by the Kernel constructor to receive fetched-body read completions.
     setBodyConsumedHandler(fn) {
       onBodyConsumed = fn;

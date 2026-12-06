@@ -160,6 +160,7 @@ Both act on the same VFS, so a file written with `vivari.fs.writeFile()` is imme
 | `exists(path)` | `boolean`; never throws for a missing path |
 | `stat(path)` | `{ size, mtimeMs, mode, ino, isFile(), isDirectory() }`; **throws `ENOENT`** if missing |
 | `watch(path, options?, listener?)` | see below |
+| `flush({ includeCache? })` | wait until the OPFS mirror holds every write so far; see below |
 
 ```ts
 await vivari.fs.writeFile("/tmp/hello.txt", "hi");
@@ -183,9 +184,25 @@ for await (const event of vivari.fs.watch("/src", { recursive: true })) {
 
 `event.kind` follows Node's `fs.watch` vocabulary: `"rename"` when an entry appears, disappears or moves, `"change"` when contents are edited in place.
 
+A watch sees every write under `path`, whoever makes it: your page, or a process in the VM such as `npm install`, a build, or a dev server writing a cache. Writes that start after `watch()` returns are covered.
+
 :::caution Debounce
-The kernel reports the exact path that changed with no coalescing, so a single `npm install` fires thousands of events. Debounce before touching the DOM.
+Events arrive in batches about every 16 ms, and within one batch each path is reported once (`"rename"` wins over `"change"`). A single `npm install` still fires thousands, so debounce before touching the DOM.
 :::
+
+### `fs.flush(options?): Promise<FlushResult>`
+
+The VFS is mirrored to OPFS write-behind: a write lands in memory at once and reaches disk a moment later. `flush()` resolves once every write made so far is on disk, so a reload right after it restores them. Call it before you reload or navigate away on purpose.
+
+```ts
+await vivari.fs.writeFile("/app/settings.json", json);
+const { persisted, files, bytes, cachePending } = await vivari.fs.flush();
+location.reload();
+```
+
+Package-manager caches (npm, yarn, pnpm, corepack) drain last and are left out by default, since a cold install can queue thousands of them. They are a speed-up for the next install, not project state. Pass `{ includeCache: true }` to wait for them too; `cachePending` says how many were left otherwise.
+
+`persisted` is `false` when the instance has no persistence (no OPFS, or the headless runtime), in which case nothing survives a reload and `files` is always 0.
 
 ## Errors
 
@@ -217,7 +234,7 @@ Returns an unsubscribe function. `off(event, listener)` and `once(event, options
 | --- | --- | --- |
 | `"server-ready"` | `(port, url)` | a server is listening **and has answered a request** — safe to point an iframe at |
 | `"port"` | `(port, "open" \| "close", url)` | the raw bind/unbind, with no serving check |
-| `"fs-change"` | `({ kind, path })` | something under the VFS changed |
+| `"fs-change"` | `({ kind, path })` | something under the VFS changed, from your page or a process in the VM. Backed by a watch on `/` that only runs while a listener is attached |
 | `"connection"` | `({ port, remotePort, pid, remotePid, remoteAncestors })` | a process opened a TCP connection to a server in another process |
 | `"error"` | `(error: VivariError)` | an unrecoverable kernel error |
 

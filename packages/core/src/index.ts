@@ -57,6 +57,8 @@ export type {
   FsChangeKind,
   FsChangeListener,
   FsOperationOptions,
+  FlushOptions,
+  FlushResult,
   KernelMessage,
   ListenerOptions,
   MountOptions,

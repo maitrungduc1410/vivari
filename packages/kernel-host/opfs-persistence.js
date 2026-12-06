@@ -63,6 +63,9 @@ export async function createOpfsPersistence({
   // Set by flush() (page hide): land the project paths and the index now, leave the
   // caches queued — a hiding tab must not wait for a cold install to finish.
   let flushUrgent = false;
+  // Running totals of file bytes put on disk, so flush() can report its own share.
+  let writtenFiles = 0;
+  let writtenBytes = 0;
   let draining = false;
   let manifestDirty = false;
   // The manifest is the WHOLE index serialized in one go, so its cost is O(paths
@@ -333,8 +336,11 @@ export async function createOpfsPersistence({
           if (op === "w" || op === "r") {
             const e = access.read(path); // current truth from the VFS
             if (!e) continue; // vanished between enqueue and drain
-            if (e.kind === "file") await writeBytes(path, e.bytes);
-            else if (e.kind === "dir") await dirFor(path, true);
+            if (e.kind === "file") {
+              await writeBytes(path, e.bytes);
+              writtenFiles++;
+              writtenBytes += e.bytes.byteLength;
+            } else if (e.kind === "dir") await dirFor(path, true);
             // symlink: nothing on disk, manifest carries the target
             meta.set(path, { k: e.kind, m: e.mode | 0, t: e.target });
             owned.set(path, "w");
@@ -388,18 +394,29 @@ export async function createOpfsPersistence({
     }
   }
 
-  // Force everything queued to hit disk (best-effort; used on page hide).
-  async function flush() {
-    // Promise only the project paths (plus the index). Waiting for a cold install's
-    // thousands of cache files would mean the tab closes before the user's own edits
-    // reach the manifest.
-    flushUrgent = true;
+  // Force everything queued to hit disk. Used on page hide, and by the SDK's
+  // `fs.flush()`, which awaits the result.
+  //
+  // By default it promises only the project paths (plus the index). Waiting for a
+  // cold install's thousands of cache files would mean the tab closes before the
+  // user's own edits reach the manifest. `includeCache` drains the package-manager
+  // caches too, for a caller that can wait (an embedder about to reload on purpose).
+  //
+  // Resolves with what this call put on disk: `files`/`bytes` written while it ran,
+  // and `cachePending`, the cache files still queued (0 with includeCache, unless
+  // more arrived while it ran).
+  async function flush({ includeCache = false } = {}) {
+    const files0 = writtenFiles;
+    const bytes0 = writtenBytes;
+    flushUrgent = !includeCache;
     try {
-      if (draining) {
-        // wait for the in-flight drain to settle, then ensure a final pass
+      // A drain ends by re-kicking itself when work arrived meanwhile (and the flush
+      // is not urgent), so wait for quiet before each look at the queues.
+      for (;;) {
         while (draining) await new Promise((r) => setTimeout(r, 0));
+        if (pending.size || (includeCache && pendingLow.size)) await drain();
+        else break;
       }
-      if (pending.size) await drain();
       // Unconditionally force the manifest: drain() only coalesces it, so a debounced
       // write may still be outstanding even with an empty queue. This is the one place
       // durability is promised, so it must not be skipped.
@@ -408,6 +425,7 @@ export async function createOpfsPersistence({
       flushUrgent = false;
       if (pending.size || pendingLow.size) kick();
     }
+    return { files: writtenFiles - files0, bytes: writtenBytes - bytes0, cachePending: pendingLow.size };
   }
 
   // ---- boot restore --------------------------------------------------------
