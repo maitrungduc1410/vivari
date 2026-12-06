@@ -2,6 +2,24 @@
 
 From 1.1.0 on, entries are generated from [changesets](https://github.com/changesets/changesets). `@vivari/core` and `@vivari/react` are released together under the same version.
 
+## 1.5.0
+
+### Minor Changes
+
+- [`272439c`](https://github.com/maitrungduc1410/vivari/commit/272439c5f095e8511ebf5729712acf58ab70f8e4) Thanks [@maitrungduc1410](https://github.com/maitrungduc1410)! - The in-browser Node runtime moves from v24 to v26.14.0. `process.version` reports `v26.14.0`, and the vendored `lib/` and `internal/` modules are that release's own sources, so guest code sees Node 26 behaviour: the new `fs.mkstemp`, `util.debounce`/`util.throttle`, the `zlib.crc32c` checksum, `node:sqlite`'s `Database`/`Statement` names (the `*Sync` names still work) and binding `undefined` as NULL, and `fs.watch`'s `ignore` option. `timers/promises` is Node's own module too, so it gains `scheduler.wait`/`scheduler.yield`, rejects bad arguments with Node's error codes, and its `setInterval` no longer drops ticks that fire while the loop body is busy. `process.emitWarning` exists now, with Node's default stderr output; it was missing, so vendored code that warns used to throw instead. `diagnostics_channel` is Node's real module, so subscribers now receive what is published (it was an inert stub), including the `net` and `http` channels. `punycode` and `Buffer()` warn only for the user's own code, not for a dependency's. Colour detection for `util.styleText` follows Node 26, where `FORCE_COLOR` wins over `NO_COLOR` with a warning.
+
+### Patch Changes
+
+- [`50ed09f`](https://github.com/maitrungduc1410/vivari/commit/50ed09f052cad40eac24258e4a21b474e9990a57) Thanks [@maitrungduc1410](https://github.com/maitrungduc1410)! - Bun projects get further in the VM, found by running the Hamur framework:
+  
+  - `.ts`/`.tsx` files are transpiled by a real parser (a vendored Sucrase), with the old type stripper as a fallback. Many constructs it got wrong now run, among them types inside a template literal's `${}`, `a < b ? x : a > b`, `this:` parameters and inline `type` imports.
+  - A program with a `#!/usr/bin/env bun` shebang runs under `bun` when executed directly or from an npm script, and `process.execPath` in a bun process is `/bin/bun`.
+  - An ES module that imports from a module still evaluating (an import cycle) now reads those imports lazily from the start, instead of failing later with `Cannot access 'x' before initialization` from a function another module already took.
+  - A bun process resolves package `exports` with the `"bun"` condition first, as Bun does.
+  - `bun --config=<file>` is accepted, `bun install --ignore-scripts` is passed on to npm, and a script that ends with `process.exit(code)` after a top-level `await` no longer prints `bun: Error: process.exit called`.
+
+- [`b8283de`](https://github.com/maitrungduc1410/vivari/commit/b8283de3f4e01387d8e44d6435fe9df38445a820) Thanks [@maitrungduc1410](https://github.com/maitrungduc1410)! - `.ts` files written without semicolons now run under `bun` and `node --experimental-strip-types`. A non-null `!` at the end of a line is removed (and a file whose only TypeScript is that `!` is now stripped at all), a destructuring rename (`const { a: b } = …`) is kept instead of being cut to `{ a }`, and a type annotation, `type` alias or `interface` ends at the line break instead of swallowing the next statement ([#74](https://github.com/maitrungduc1410/vivari/issues/74)).
+
 ## 1.4.0
 
 ### Minor Changes
