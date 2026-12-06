@@ -2,6 +2,14 @@
 
 From 1.1.0 on, entries are generated from [changesets](https://github.com/changesets/changesets). `@vivari/core` and `@vivari/react` are released together under the same version.
 
+## 1.6.0
+
+### Minor Changes
+
+- [`d9c40e9`](https://github.com/maitrungduc1410/vivari/commit/d9c40e97e833c5ea55d6e95e6f489e24c701672b) Thanks [@maitrungduc1410](https://github.com/maitrungduc1410)! - `vivari.fs.watch()` and the `fs-change` event now see writes made by processes in the VM (`npm install`, a build, a dev server), not only the page's own writes. Events arrive in batches about every 16 ms, with each path reported once per batch (`"rename"` wins over `"change"`). A recursive `mkdir` reports every directory it creates, and restoring a snapshot reports its root ([#76](https://github.com/maitrungduc1410/vivari/issues/76)).
+  
+  New `vivari.fs.flush({ includeCache? })` waits until the OPFS mirror holds every write made so far, so a reload right after it restores them. It resolves with `{ persisted, files, bytes, cachePending }`. Package-manager caches are left out unless `includeCache` is set, and `persisted` is `false` when the instance has no persistence ([#77](https://github.com/maitrungduc1410/vivari/issues/77)).
+
 ## 1.5.0
 
 ### Minor Changes
