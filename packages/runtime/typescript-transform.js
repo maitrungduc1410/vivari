@@ -201,9 +201,18 @@ function looksLikeTs(src, isTsx) {
     /\bimport\s+type\b|\bexport\s+type\b/.test(src) ||
     /\bas\s+(?:const\b|[A-Za-z_$])/.test(src) ||
     /:\s*[A-Za-z_$][\w$.<>\[\]| &]*/.test(src) ||
-    /<[A-Za-z_$][\w$,. <>\[\]]*>/.test(src)
+    /<[A-Za-z_$][\w$,. <>\[\]]*>/.test(src) ||
+    // A postfix `!` (`argv[0]!`), which is never JavaScript: a file whose only
+    // TypeScript is a non-null assertion was passed through raw and failed on
+    // the `!` (#74). A match inside a string (`"hi!"`) only costs a strip pass
+    // over plain JS, which the stripper must leave unchanged anyway.
+    /[\w$)\]]!(?!=)/.test(src)
   );
 }
+
+// Type operators that need an operand after them, so a line break right after one
+// does not end the type (`keyof\n Foo`).
+const TYPE_PREFIX_KEYWORDS = new Set(["keyof", "typeof", "readonly", "unique", "infer", "is", "asserts", "extends", "new", "abstract"]);
 
 // ---- type-expression consumption -------------------------------------------
 // From a start token index (positioned at the first token of a TYPE), return the
@@ -231,12 +240,28 @@ function skipType(toks, start, stopExtra) {
     t.type === "id" || t.type === "str" || t.type === "num" ||
     (t.type === "punc" && (t.value === "}" || t.value === "]" || t.value === ")" || t.value === ">" || t.value === ">>" || t.value === ">>>"))
   );
+  let lineBreak = false;        // a newline since the previous significant token
   while (i < toks.length) {
     const t = toks[i];
-    if (t.type === "ws" || t.type === "comment") { i++; continue; }
+    if (t.type === "ws" || t.type === "comment") {
+      if (seen && /[\n\r\u2028\u2029]/.test(t.value)) lineBreak = true;
+      i++;
+      continue;
+    }
+    const depth = paren + brack + brace + angle;
+    // A complete type, a line break, then the start of something new: the type
+    // ended at the line break. In code without semicolons `let y: string` followed
+    // by `const q = 1` on the next line used to swallow `const` into the type,
+    // leaving `let y\n q = 1`. TypeScript's parser stops there too: nothing
+    // continues a type across a newline from an atom (it even refuses `T\n[]`).
+    // A type that goes on to the next line does so with an operator (`|`, `&`,
+    // `=>`, `.`) or inside brackets, and those keep going. `keyof`, `typeof` and
+    // friends end a token but not a type.
+    if (lineBreak && depth === 0 && endsType(prev) && !(prev.type === "id" && TYPE_PREFIX_KEYWORDS.has(prev.value)) &&
+        (t.type !== "punc" || t.value === "(" || t.value === "[" || t.value === "{")) break;
+    lineBreak = false;
     if (t.type === "str" || t.type === "tmpl" || t.type === "num" || t.type === "regex" || t.type === "id") { prev = t; seen = true; i++; continue; }
     const v = t.value;
-    const depth = paren + brack + brace + angle;
     if (depth === 0 && (stops.has(v) || v === "=")) break;
     if (depth === 0 && v === "=>") { if (!startedWithParen) break; prev = t; seen = true; i++; continue; }
     if (depth === 0 && v === "{") {
@@ -498,7 +523,10 @@ function stripTypes(src) {
           // But NOT `export type` used as `export type X = ...` (also dropped) — both are type-only.
           // Guard against `import typeof` (flow) — treat `type` followed by ident/brace/star.
           if (nx2 >= 0 && (toks[nx2].value === "{" || toks[nx2].value === "*" || toks[nx2].type === "id")) {
-            i = drop(i, moduleStatementEnd(toks, nx2));
+            // `export type X = …` is an alias, which ends where its type does;
+            // moduleStatementEnd() is for `export type { … } from "m"` clauses.
+            const aliasHere = kw === "export" && isTypeAlias(toks, nx);
+            i = drop(i, aliasHere ? typeAliasEnd(toks, nx) : moduleStatementEnd(toks, nx2));
             continue;
           }
         }
@@ -524,10 +552,19 @@ function stripTypes(src) {
         }
       }
 
+      // A line break also starts a statement for the declarations below that are
+      // never JavaScript: `interface I`, `type X =`, `enum E`. Without it, in code
+      // with no semicolons, `const a = f()` followed by `type X = string` kept the
+      // alias as code. `declare` and `namespace`/`module` are ordinary identifiers
+      // too often to be trusted on a line break alone.
+      const afterLineBreak = p >= 0 && (kw === "interface" || kw === "type" || kw === "enum") && (() => {
+        for (let k = p + 1; k < i; k++) if (/[\n\r\u2028\u2029]/.test(toks[k].value)) return true;
+        return false;
+      })();
       // interface / (top-level) type alias / declare  -> remove declaration
-      if (atStmtStart || (toks[p] && toks[p].type === "id" && (toks[p].value === "export" || toks[p].value === "default"))) {
+      if (atStmtStart || afterLineBreak || (toks[p] && toks[p].type === "id" && (toks[p].value === "export" || toks[p].value === "default"))) {
         if (kw === "interface") { i = drop(i, skipInterface(toks, i)); trimDanglingExport(); continue; }
-        if (kw === "type" && isTypeAlias(toks, i)) { i = drop(i, dropStatement(toks, i)); trimDanglingExport(); continue; }
+        if (kw === "type" && isTypeAlias(toks, i)) { i = drop(i, typeAliasEnd(toks, i)); trimDanglingExport(); continue; }
         if (kw === "declare") { i = drop(i, skipDeclare(toks, i)); continue; }
         if (kw === "namespace" || kw === "module") {
           // `declare`-free ambient namespace with a body: drop it (best-effort).
@@ -658,10 +695,22 @@ function stripTypes(src) {
           (nextTok.type === "punc" && ["." , ")", "]", "}", ";", ",", "?.", "=", "==", "===", "!=", "!==", ":", "&&", "||", "??", "+", "-", "*", "/", ">", "<", ">=", "<="].includes(nextTok.value)) ||
           nextTok == null
         );
+        // A `!` after a value with a line break before the next token is postfix
+        // too, whatever comes next (`const first = argv[0]!` then a new
+        // statement, in code written without semicolons, #74). Prefix `!` there
+        // is not JavaScript: `a !b` on one line is a syntax error, and ASI only
+        // splits at a newline BEFORE the offending token, not after it. Keywords
+        // are excluded because `return !` / `typeof !` are prefix negations.
+        const prevIsKeyword = pp >= 0 && toks[pp].type === "id" && KEYWORDS_BEFORE_REGEX.has(toks[pp].value);
+        let lineEnds = false;
+        for (let k = i + 1; k < (nx < 0 ? N : nx); k++) {
+          if (!toks[k].__d && /[\n\r\u2028\u2029]/.test(toks[k].value)) { lineEnds = true; break; }
+        }
         // Distinguish from `!expr` negation (prev not a value) and `!=`/`!==`
         // (already tokenized as one punct, so `!` alone here).
-        if (prevIsValue && (nextOk || nx < 0)) {
-          i = dropTok(i);
+        if (prevIsValue && !prevIsKeyword && (nextOk || nx < 0 || lineEnds)) {
+          // Only the `!` itself: dropTok would also eat a comment after it.
+          i = drop(i, i + 1);
           continue;
         }
       }
@@ -793,6 +842,21 @@ function stripTypes(src) {
     return N;
   }
 
+  // Where `type Name<…> = T` ends. dropStatement() looks for a `;` or a balanced
+  // block, so without semicolons `type X = string` ran to the end of the file and
+  // took every statement after it along, and `type X = { a: 1 } | B` stopped at
+  // the `}` and left `| B` behind as code. The right side is a type, so skipType()
+  // decides where it ends, including at a line break before the next statement.
+  function typeAliasEnd(tk, idx) {
+    const name = nextSig(tk, idx);
+    let k = nextSig(tk, name);
+    if (tk[k].value === "<") k = nextSig(tk, skipAngle(tk, k) - 1);
+    if (k < 0 || tk[k].value !== "=") return dropStatement(tk, idx);
+    const start = nextSig(tk, k);
+    if (start < 0) return N;
+    const end = skipType(tk, start, []);
+    return end < N && tk[end].value === ";" ? end + 1 : end;
+  }
   function dropStatement(tk, idx) {
     // Drop tokens from idx until a top-level `;` or a balanced block `{...}` ends
     // the statement, or a newline-terminated declaration without a body.
@@ -986,8 +1050,13 @@ function stripTypes(src) {
           const pb = prevSig(tk, k);
           if (pb >= 0) {
             const pbt = tk[pb];
+            // A `{` right after `const`/`let`/`var` is a destructuring PATTERN,
+            // whose `key: name` is a rename with the same shape as an object
+            // literal's `key: value`, never an annotation. Read as a block, it
+            // turned `const { argv: child } = …` into `const { argv } = …` (#74).
+            // (A pattern after `(` or `,` was already caught by the list below.)
             const objBefore = (pbt.type === "punc" && ["=", "(", ",", "[", ":", "?", "||", "&&", "??"].includes(pbt.value)) ||
-              (pbt.type === "id" && pbt.value === "return");
+              (pbt.type === "id" && (pbt.value === "return" || pbt.value === "const" || pbt.value === "let" || pbt.value === "var"));
             return objBefore ? "object" : "block";
           }
           return "block";

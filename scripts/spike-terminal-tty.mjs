@@ -159,7 +159,18 @@ for (const mode of ["raw", "cooked"]) {
     let exited = false;
     const pid = k.launch(cmd, args, { cwd: "/", env: { PATH: "/bin" }, winsize: SIZE });
     const target = typed ? null : pid;
-    const done = new Promise((r) => { const t = setInterval(() => { if (h.out.slice(start).join("").includes("GOT ") || !k.procs.has(pid)) { clearInterval(t); exited = !k.procs.has(pid) || !!typed; r(); } }, 50); setTimeout(() => { clearInterval(t); r(); }, 10000); });
+    // Seeing `GOT ` means the grandchild is done, not that the process we
+    // launched is: its exit still has to climb through the parent (and `sh`,
+    // for the `sh -c` row), so sampling it at that moment raced, and lost on a
+    // slow CI runner. A launched process is waited for until it is gone; the
+    // interactive shell is never meant to exit, so it stops at `GOT `.
+    const done = new Promise((r) => {
+      const t = setInterval(() => {
+        const finished = typed ? h.out.slice(start).join("").includes("GOT ") : !k.procs.has(pid);
+        if (finished) { clearInterval(t); exited = !k.procs.has(pid) || !!typed; r(); }
+      }, 50);
+      setTimeout(() => { clearInterval(t); exited = !k.procs.has(pid) || !!typed; r(); }, 10000);
+    });
     if (typed) {
       await new Promise((r) => setTimeout(r, 1200));
       k.sendStdin(pid, new TextEncoder().encode(typed));

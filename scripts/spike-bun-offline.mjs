@@ -368,6 +368,57 @@ console.log("== generic arrow functions ==");
   ok(evalJs(shift) === 20, "shift operators still survive the transform");
 }
 
+console.log("== TS without semicolons (#74) ==");
+{
+  // Each case runs the stripped output and checks the VALUE, because the failure
+  // modes here include output that parses and does the wrong thing: a type that
+  // swallowed the next line's first word, or a rename that became a shorthand.
+  // The first two are the reproductions from #74, verbatim.
+  const cases = [
+    ["line-final non-null `!`", "const argv = ['a', 'b']\nconst first = argv[0]!\n__r = first", "a"],
+    ["destructuring rename", "function f(argv: string[]) {\n  const { argv: child, root } = { argv: argv.slice(1), root: '.' }\n  return child.length + root.length\n}\n__r = f(['a', 'b'])", 2],
+    ["`!` before a comment, which stays", "const m = new Map([['k', 3]])\nconst v = m.get('k')! // why\n__r = v", 3],
+    ["`!` on a call, then a new line", "const g = (): number | undefined => 4\nconst v = g()!\n__r = v * 2", 8],
+    ["prefix `!` on the next line is still negation", "let a = true\nconst b = a\n__r = !b", false],
+    ["`return !` across a line is still negation", "function r(x: boolean) { return !\nx }\n__r = r(true)", false],
+    ["nested rename", "const { a: { b: c } } = { a: { b: 5 } }\n__r = c", 5],
+    ["rename in `for…of`", "let s = 0\nfor (const { k: kk } of [{ k: 2 }, { k: 3 }]) s += kk\n__r = s", 5],
+    ["rename, then an annotated pattern", "let { a: x }: { a: number } = { a: 6 }\n__r = x", 6],
+    ["annotation ends at a line break", "let y: string\nconst q = 7\n__r = q", 7],
+    ["annotation ends before an assignment", "let z: number\nz = 9\n__r = z", 9],
+    ["class fields keep their own initialisers", "class A {\n  a: string\n  b: number = 2\n}\n__r = JSON.stringify(new A())", "{\"b\":2}"],
+    ["annotated field before a constructor", "class A {\n  private c: Map<string, number>\n  constructor() { this.c = new Map() }\n}\n__r = new A().c.size", 0],
+    ["a union across lines continues", "let u: string\n  | number = 1\n__r = u", 1],
+    ["type alias with no `;` keeps what follows", "type X = string\nconst z = 1\n__r = z", 1],
+    ["type alias ending in a union after `}`", "type X = { a: 1 } | number\nconst z = 2\n__r = z", 2],
+    ["multi-line union alias", "type U =\n  | 'a'\n  | 'b'\n__r = 3", 3],
+    ["`export type` alias with no `;`", "export type K = string\nconst z = 4\n__r = z", 4],
+    ["alias after a line with no `;`", "const a = Math.max(1, 2)\ntype X = string\n__r = a", 2],
+    ["interface after a line with no `;`", "const a = Math.max(1, 3)\ninterface I { a: 1 }\n__r = a", 3],
+  ];
+  for (const [name, src, want] of cases) {
+    const out = transpileTypeScript(src, "t.ts");
+    let got, err = null;
+    try { got = evalJs("let __r\n" + out + "\nmodule.exports = __r") }
+    catch (e) { err = e.constructor.name + ": " + e.message; }
+    ok(err === null && got === want, name + (err ? " -> " + err : " -> " + JSON.stringify(got)));
+  }
+  // The loader goes through maybeTranspileTypeScript, which skips files it
+  // thinks are plain JS. #74's first repro has no annotation at all, only the
+  // `!`, so it was skipped and the stripper never saw it: the cases above pass
+  // against transpileTypeScript while `bun nonnull.ts` still failed. Check the
+  // real entry with the verbatim file.
+  const viaLoader = maybeTranspileTypeScript("const argv = process.argv\nconst first = argv[0]!\nmodule.exports = typeof first\n", "nonnull.ts");
+  ok(viaLoader !== null && evalJs(viaLoader, "const process = { argv: ['x'] }") === "string",
+    "the loader's entry strips a file whose only TypeScript is a postfix `!`");
+  ok(maybeTranspileTypeScript("module.exports = a != b\n", "plain.ts") === null, "`!=` alone still reads as plain JS");
+  // `type` and `interface` stay identifiers where they are used as one.
+  const ident = transpileTypeScript("const type = 1\nconst y = type\n+ 2\nmodule.exports = y", "t.ts");
+  ok(evalJs(ident) === 3, "`type` as a variable is left alone after a line break");
+  // The comment after a dropped `!` survives.
+  ok(/\/\/ why/.test(transpileTypeScript("const v = [1][0]! // why\n", "t.ts")), "a comment after a stripped `!` is kept");
+}
+
 console.log("== reported react.tsx inline prop type ==");
 {
   // The exact snippet the user reported crashing with `SyntaxError: Unexpected token '{'`.
