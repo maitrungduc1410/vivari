@@ -2,6 +2,14 @@
 
 From 1.1.0 on, entries are generated from [changesets](https://github.com/changesets/changesets). `@vivari/core` and `@vivari/react` are released together under the same version.
 
+## 1.7.0
+
+### Minor Changes
+
+- [`fd8bffd`](https://github.com/maitrungduc1410/vivari/commit/fd8bffd7ea41cd9929d1e3cb1d0834cb7054f4f1) Thanks [@maitrungduc1410](https://github.com/maitrungduc1410)! - New `BootOptions.commands` installs your own programs on `/bin` on every boot (`/bin` is rebuilt each boot, so writing there yourself did not survive a reload). A name that is already a built-in makes `boot()` reject unless the entry says `{ source, override: true }`. `/bin` also gains `grep`, `head`, `tail`, `wc`, `touch`, `cp` and `mv` ([#78](https://github.com/maitrungduc1410/vivari/issues/78)).
+  
+  New `vivari.ensureDeps(dir)` restores a missing `node_modules` from the dependency cache and reports `present`, `restored` or `missing`. `vivari.exportDeps(dir)` packs `node_modules` with the keys a later boot looks it up under, and `BootOptions.depCacheManifest` points the kernel at your own hosted snapshots, so every user gets a pinned tree without installing ([#79](https://github.com/maitrungduc1410/vivari/issues/79)).
+
 ## 1.6.0
 
 ### Minor Changes
