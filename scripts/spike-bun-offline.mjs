@@ -174,11 +174,11 @@ console.log("== import type / inline type specifiers ==");
     import { type Bar, baz } from "./bar";
     export type { Qux } from "./qux";
     const y = 1;
-    module.exports = { y };
+    module.exports = { y, baz };
   `;
   const out = transpileTypeScript(src, "t.ts");
   ok(!/import\s+type|export\s+type|Foo|Qux/.test(out), "type-only imports/exports removed");
-  ok(/baz/.test(out), "value import kept");
+  ok(/import \{\s*baz\s*\} from "\.\/bar"/.test(out), "value import kept");
 }
 
 console.log("== enum lowering ==");
@@ -310,19 +310,22 @@ console.log("== inline object-type & function-type annotations ==");
   // transpiled to `props{a}` and `cb: () => void` swallowed the initializer.
   const cases = [
     ["inline object param", "function f(p: {a: number}) { return p.a; }", /function f\(p\)/],
-    ["inline object var", "const x: {a: number} = { a: 1 };", /const x= \{ a: 1 \};/],
+    ["inline object var", "const x: {a: number} = { a: 1 };", "const x = { a: 1 };"],
     ["union object param", "function f(p: {a: number} | {b: string}) { return p; }", /function f\(p\)/],
     ["object type w/ fn member", "function f(props: { onClick: () => void }) { return props; }", /function f\(props\)/],
-    ["top-level function type", "const cb: () => void = () => {};", /const cb= \(\) => \{\};/],
-    ["arrow returning object type", "const g = (): {a: number} => ({ a: 1 });", /const g = \(\)=> \(\{ a: 1 \}\);/],
-    ["return object type", "function h(): {a: number} { return { a: 1 }; }", /function h\(\)\{ return \{ a: 1 \}; \}/],
-    ["return primitive + body", "function j(): number { return 1; }", /function j\(\)\{ return 1; \}/],
+    ["top-level function type", "const cb: () => void = () => {};", "const cb = () => {};"],
+    ["arrow returning object type", "const g = (): {a: number} => ({ a: 1 });", "const g = () => ({ a: 1 });"],
+    ["return object type", "function h(): {a: number} { return { a: 1 }; }", "function h() { return { a: 1 }; }"],
+    ["return primitive + body", "function j(): number { return 1; }", "function j() { return 1; }"],
   ];
   for (const [name, src, re] of cases) {
     const out = transpileTypeScript(src, "t.ts");
     let parses = true, perr = "";
     try { new Function(out); } catch (e) { parses = false; perr = e.message; }
-    ok(parses && re.test(out), name + " -> " + JSON.stringify(out) + (parses ? "" : " (" + perr + ")"));
+    // A string is the expected output up to whitespace: what a stripper leaves
+    // between tokens is not part of the contract, the tokens are.
+    const match = typeof re === "string" ? out.replace(/\s+/g, "") === re.replace(/\s+/g, "") : re.test(out);
+    ok(parses && match, name + " -> " + JSON.stringify(out) + (parses ? "" : " (" + perr + ")"));
   }
 }
 
@@ -411,7 +414,7 @@ console.log("== TS without semicolons (#74) ==");
   const viaLoader = maybeTranspileTypeScript("const argv = process.argv\nconst first = argv[0]!\nmodule.exports = typeof first\n", "nonnull.ts");
   ok(viaLoader !== null && evalJs(viaLoader, "const process = { argv: ['x'] }") === "string",
     "the loader's entry strips a file whose only TypeScript is a postfix `!`");
-  ok(maybeTranspileTypeScript("module.exports = a != b\n", "plain.ts") === null, "`!=` alone still reads as plain JS");
+  ok(/module\.exports = a != b/.test(maybeTranspileTypeScript("module.exports = a != b\n", "plain.ts") || ""), "`!=` alone comes through as plain JS");
   // `type` and `interface` stay identifiers where they are used as one.
   const ident = transpileTypeScript("const type = 1\nconst y = type\n+ 2\nmodule.exports = y", "t.ts");
   ok(evalJs(ident) === 3, "`type` as a variable is left alone after a line break");
@@ -726,7 +729,9 @@ console.log("== maybeTranspileTypeScript gating ==");
 {
   ok(maybeTranspileTypeScript("const x = 1;", "plain.js") === null, ".js returns null (untouched)");
   ok(maybeTranspileTypeScript("const x: number = 1;", "a.ts") !== null, ".ts with types transpiles");
-  ok(maybeTranspileTypeScript("module.exports = 1;", "a.ts") === null, "plain-JS .ts (no types) returns null");
+  // Every .ts is transpiled now (there is no "looks like TypeScript" gate), and
+  // plain JavaScript comes through unchanged.
+  ok(maybeTranspileTypeScript("module.exports = 1;", "a.ts") === "module.exports = 1;", "plain-JS .ts comes through unchanged");
   ok(typeof maybeTranspileTypeScript("const e = <a/>;", "a.tsx") === "string", ".tsx always transpiles");
 }
 
@@ -5250,14 +5255,14 @@ console.log("== the type stripper and module clauses ==");
   // 2) `import * as ns from "m"` — the `as` rule treated a namespace RENAME as a
   //    cast and ate it, leaving `import * ;`. Every `import * as fs from "fs"`
   //    in a .ts file failed to load.
-  ok(T('import * as ns from "m";') === 'import * as ns from "m";', "a namespace import is passed through untouched");
+  ok(T('import * as ns from "m";\nns;').startsWith('import * as ns from "m";'), "a namespace import is passed through untouched");
   ok(T('export * as ns from "m";') === 'export * as ns from "m";', "…as is `export * as`");
 
   // 3) `export { a, b as c }` — the same rule silently dropped the rename, so the
   //    importer got undefined and the process still exited 0. The worst shape a
   //    bug can take here, and the reason clauses are now copied verbatim.
   ok(T("const a=1,b=2; export { a, b as c };") === "const a=1,b=2; export { a, b as c };", "an export rename survives — it is a rename, not a cast");
-  ok(T('import { a as b } from "m";') === 'import { a as b } from "m";', "…and an import rename");
+  ok(T('import { a as b } from "m";\nb;').startsWith('import { a as b } from "m";'), "…and an import rename");
 
   // Copying a clause verbatim means knowing exactly where it ENDS, and the
   // side-effect form is the one with no `from` and no clause to close. Without a

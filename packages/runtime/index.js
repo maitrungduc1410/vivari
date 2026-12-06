@@ -2145,6 +2145,10 @@ export function createRuntime({
   // `bun test` needs (it chooses the `test` set before NODE_ENV is defaulted).
   globalThis.__ocInstallBun = (options) => {
     globalThis.Bun = bunRuntime.Bun;
+    // Bun's execPath is the bun binary, and CLIs re-exec themselves through it
+    // (`Bun.spawn([process.execPath, script, ...])` in Hamur's). Left at
+    // /bin/node, the child would come up without the Bun global.
+    try { process.execPath = "/bin/bun"; } catch {}
     // Bun puts `Worker` on the global; Node does not. This assignment also
     // OVERWRITES the host page's nested-Worker constructor, which is the actual
     // bug being fixed here — see builtins/bun-worker.js. In a thread, the worker

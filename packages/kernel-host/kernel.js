@@ -557,8 +557,43 @@ export class Kernel {
     return candidates.find((c) => this.isFile(c)) || null;
   }
 
+  /**
+   * Honour a `#!/usr/bin/env bun` (or `#!/path/to/bun`) line the way execve does:
+   * run the interpreter with the script as its first argument. Every program here
+   * runs on the same runtime, so a shebang never mattered until a package shipped
+   * a bin written for Bun: Hamur's `bin/hamur.ts` reaches `Bun` on its first line,
+   * and run as plain node it died on `Bun is not defined` while real npm and real
+   * bun both start it under bun. Only bun is rerouted. Every other interpreter
+   * (node, sh, python) already lands where it should, and a shebang naming one we
+   * do not have keeps the old behaviour rather than failing a spawn that works.
+   */
+  interpretShebang(spec) {
+    const path = spec && spec.programPath;
+    if (typeof path !== "string" || path.startsWith("/bin/")) return spec;
+    let head;
+    try {
+      const bytes = this.fs.readFileBytes(path);
+      if (!bytes || bytes[0] !== 0x23 || bytes[1] !== 0x21) return spec; // "#!"
+      head = new TextDecoder().decode(bytes.subarray(2, Math.min(bytes.length, 256))).split("\n")[0];
+    } catch {
+      return spec;
+    }
+    const words = head.trim().split(/\s+/).filter(Boolean);
+    let i = 0;
+    if (words[0] && /(^|\/)env$/.test(words[0])) {
+      i = 1;
+      while (words[i] && words[i].startsWith("-")) i++; // `env -S bun`
+    }
+    const interp = words[i] || "";
+    if (interp.slice(interp.lastIndexOf("/") + 1) !== "bun") return spec;
+    const bun = this.resolveProgram("bun", spec.cwd || "/", {});
+    if (!bun) return spec;
+    return { ...spec, command: "bun", programPath: bun, args: [path, ...(spec.args || [])] };
+  }
+
   // ---- process lifecycle ----------------------------------------------------
   createProcess(spec, { parentPid = null, capture = false, stream = false, threadPort = null } = {}) {
+    spec = this.interpretShebang(spec);
     const pid = this.nextPid++;
     const sab = new SharedArrayBuffer(SAB_BYTES);
     const { ctrl, data } = makeViews(sab);

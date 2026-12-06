@@ -4,29 +4,21 @@
 // types (it never type-checks) and lowers JSX. Vivari's module loader is
 // synchronous (CommonJS `require` reads + compiles a file inline), and the
 // in-process esbuild service (esbuild-inproc-patch.js) is (a) async and (b) only
-// present when a project actually installed esbuild-wasm — neither holds for a
-// bare `bun run app.ts`. So this module is a small, dependency-free, SYNCHRONOUS
-// transpiler that covers the common surface of hand-written TS/TSX.
+// present when a project actually installed esbuild-wasm. Neither holds for a
+// bare `bun run app.ts`, so this module is a SYNCHRONOUS transform with no
+// dependency on the project.
 //
-// SCOPE (deliberately a "strip types, lower JSX" transform, exactly like Bun's
-// own loader — no type-checking, no emit-decorator-metadata, no downleveling):
-//   - `import type` / `export type` (statement form + inline `{ type X }` specifiers)
-//   - `interface` / `type` alias / `declare` declarations (removed)
-//   - type annotations on variables, parameters, function/method return types,
-//     and class fields (`: T`, optional `?:`)
-//   - generic type parameters (`<T extends U = D>`) on functions/classes/arrows,
-//     and generic type arguments on calls / `new` (`f<T>()`, `new C<T>()`)
-//   - `as` / `satisfies` casts, and postfix non-null `!`
-//   - `enum` (numeric + string) lowered to a runtime object with reverse mapping
-//   - class member modifiers (`public`/`private`/`protected`/`readonly`/
-//     `abstract`/`override`/`declare`) and constructor parameter properties
-//   - JSX / TSX lowered to `React.createElement` (configurable pragma)
+// The work is done by Sucrase (vendored at node/vendor/sucrase.js, a real
+// parser): types are removed, JSX is lowered to `React.createElement` (configurable
+// pragma), every line stays where it was, and an import used only as a type is
+// dropped, as TypeScript and `bun run` do. No type-checking, no decorator
+// metadata, no downleveling, exactly like Bun's own loader.
 //
-// KNOWN LIMITS (documented, not silently wrong): ambient `.d.ts` niceties, const
-// enums as compile-time inlines (we emit a real object instead), decorator
-// metadata, and exotic type positions are best-effort. For maximum fidelity a
-// project can still install a real toolchain; this transform is the zero-config
-// fallback that makes `bun run app.ts` work out of the box.
+// The token rewriter below is the FALLBACK, for what Sucrase refuses (a
+// `namespace` with values, for one). It used to be the only path; see
+// transpileTypeScript for why it no longer is.
+
+import { transform as sucraseTransform } from "./node/vendor/sucrase.js";
 
 // ---- tokenizer --------------------------------------------------------------
 // Emits a flat token stream. Whitespace/comments are their own tokens (kept, so
@@ -191,23 +183,6 @@ function nextSig(toks, idx) {
     if (t.type !== "ws" && t.type !== "comment" && !t.__d) return k;
   }
   return -1;
-}
-
-// True if the file even needs TS treatment (cheap pre-check to skip plain JS).
-function looksLikeTs(src, isTsx) {
-  if (isTsx) return true;
-  return (
-    /\b(?:interface|type|enum|namespace|declare|abstract|implements|satisfies)\b/.test(src) ||
-    /\bimport\s+type\b|\bexport\s+type\b/.test(src) ||
-    /\bas\s+(?:const\b|[A-Za-z_$])/.test(src) ||
-    /:\s*[A-Za-z_$][\w$.<>\[\]| &]*/.test(src) ||
-    /<[A-Za-z_$][\w$,. <>\[\]]*>/.test(src) ||
-    // A postfix `!` (`argv[0]!`), which is never JavaScript: a file whose only
-    // TypeScript is a non-null assertion was passed through raw and failed on
-    // the `!` (#74). A match inside a string (`"hi!"`) only costs a strip pass
-    // over plain JS, which the stripper must leave unchanged anyway.
-    /[\w$)\]]!(?!=)/.test(src)
-  );
 }
 
 // Type operators that need an operand after them, so a line break right after one
@@ -545,8 +520,28 @@ function stripTypes(src) {
         const isImportDecl = kw === "import" && nx >= 0 && !(toks[nx].type === "punc" && (toks[nx].value === "(" || toks[nx].value === "."));
         const isExportClause = kw === "export" && nx >= 0 && toks[nx].type === "punc" && (toks[nx].value === "{" || toks[nx].value === "*");
         if (isImportDecl || isExportClause) {
+          // The one thing in a clause that is a type: an inline `type` specifier,
+          // `import { a, type B, type C as D } from "m"` / `export { type E }`.
+          // Each goes with its trailing comma; a list left empty stays (`import {}
+          // from "m"` still loads the module, which is what TypeScript emits).
           const end = moduleStatementEnd(toks, nx);
-          for (let k = i; k < end; k++) emit(toks[k].value);
+          let depth = 0;
+          let k = i;
+          while (k < end) {
+            const x = toks[k];
+            if (x.type === "punc" && x.value === "{") depth++;
+            else if (x.type === "punc" && x.value === "}") depth--;
+            else if (depth === 1 && x.type === "id" && x.value === "type" && isInlineTypeSpecifier(toks, k)) {
+              let j = k;
+              while (j < end && !(toks[j].type === "punc" && (toks[j].value === "," || toks[j].value === "}"))) j++;
+              if (j < end && toks[j].value === ",") j++;
+              while (j < end && toks[j].type === "ws") j++;
+              k = drop(k, j);
+              continue;
+            }
+            emit(x.value);
+            k++;
+          }
           i = end;
           continue;
         }
@@ -892,15 +887,46 @@ function stripTypes(src) {
   //   "m"        — a side-effect import; ends at the specifier itself
   //   { A, B }   — a specifier list; ends at `}`, then optional `from "m"`, `;`
   //   X | * as X — ends at `from "m"`, or at `;` for an `export type X = …`
+  // `type` directly inside a module clause's braces, read as a modifier: it is
+  // preceded by `{` or `,` and followed by the specifier's name. `import { type }`
+  // and `import { type as t }` name a binding called `type`, and stay.
+  function isInlineTypeSpecifier(tk, k) {
+    const p = prevSig(tk, k);
+    if (p < 0 || tk[p].type !== "punc" || (tk[p].value !== "{" && tk[p].value !== ",")) return false;
+    const n = nextSig(tk, k);
+    if (n < 0) return false;
+    if (tk[n].type === "str") return true;
+    if (tk[n].type !== "id") return false;
+    if (tk[n].value !== "as") return true;
+    // `type as as x` is a type-only rename of a binding called `as`.
+    const n2 = nextSig(tk, n);
+    return n2 >= 0 && tk[n2].type === "id" && tk[n2].value === "as";
+  }
+
   function moduleStatementEnd(tk, head) {
     const eat = (k) => {
-      // an optional `from "spec"`, then an optional `;`. Every lookahead can run
-      // off the end — `import "m"` as the last line of a file has neither.
+      // an optional `from "spec"`, an optional import-attributes block (`with {
+      // type: "json" }`, or the older `assert`), then an optional `;`. Every
+      // lookahead can run off the end — `import "m"` as the last line of a file
+      // has none of them. The attributes are part of the statement: left outside
+      // it, their `type: "json"` was read as an annotation and cut to `type`.
       let j = k;
       const f = nextSig(tk, k - 1);
       if (f >= 0 && tk[f].type === "id" && tk[f].value === "from") {
         const s = nextSig(tk, f);
         j = s >= 0 && tk[s].type === "str" ? s + 1 : f + 1;
+      }
+      const w = nextSig(tk, j - 1);
+      if (w >= 0 && tk[w].type === "id" && (tk[w].value === "with" || tk[w].value === "assert")) {
+        const ob = nextSig(tk, w);
+        if (ob >= 0 && tk[ob].type === "punc" && tk[ob].value === "{") {
+          let d = 0;
+          for (let m = ob; m < N; m++) {
+            if (tk[m].type !== "punc") continue;
+            if (tk[m].value === "{") d++;
+            else if (tk[m].value === "}" && --d === 0) { j = m + 1; break; }
+          }
+        }
       }
       const semi = nextSig(tk, j - 1);
       return semi >= 0 && tk[semi].type === "punc" && tk[semi].value === ";" ? semi + 1 : j;
@@ -1392,14 +1418,8 @@ function jsxAllowed(prev) {
   return ["(", ",", "=", ">", "?", ":", "[", "{", "&", "|", ";", "}"].includes(prev) || prev === "return";
 }
 
-/**
- * Transpile a TS/TSX/JSX source string to plain JS, synchronously.
- * @param {string} source
- * @param {string} filename  used only to pick the mode by extension
- * @param {{ jsxPragma?: string, jsxFragment?: string }} [opts]
- * @returns {string}
- */
-export function transpileTypeScript(source, filename, opts) {
+// The token rewriter above, used only when Sucrase refuses a file (see below).
+function legacyTranspile(source, filename, opts) {
   const isTsx = /\.(tsx|jsx)$/i.test(filename || "");
   const isJsxOnly = /\.jsx$/i.test(filename || "");
   let out = source;
@@ -1410,17 +1430,90 @@ export function transpileTypeScript(source, filename, opts) {
   return out;
 }
 
+// A class field whose name is a contextual keyword, with its annotation gone,
+// can join the next line: `set: AuthzSet` + newline + `#event: E` strips to
+// `set` + newline + `#event`, which JavaScript reads as a setter called
+// `#event`. TypeScript's own parser ends the field at the type, so a `;` is what
+// the source meant. Sucrase keeps every line in place, so the source line at the
+// same index says whether this was such a field.
+const FIELD_KEYWORD_LINE = /^\s*(?:static\s+)?(?:get|set|static|async|accessor)\s*$/;
+const FIELD_KEYWORD_SOURCE = /^\s*(?:(?:public|private|protected|readonly|declare|override|static|abstract)\s+)*(?:get|set|static|async|accessor)\s*[?!]?\s*:/;
+function endKeywordFields(source, out) {
+  if (!/\b(?:get|set|static|async|accessor)\s*[?!]?\s*:/.test(source)) return out;
+  const src = source.split("\n");
+  const dst = out.split("\n");
+  if (src.length !== dst.length) return out;
+  let changed = false;
+  for (let k = 0; k < dst.length; k++) {
+    if (FIELD_KEYWORD_LINE.test(dst[k]) && FIELD_KEYWORD_SOURCE.test(src[k])) {
+      dst[k] = dst[k].replace(/\s*$/, ";");
+      changed = true;
+    }
+  }
+  return changed ? dst.join("\n") : out;
+}
+
+/**
+ * Transpile a TS/TSX/JSX source string to plain JS, synchronously.
+ *
+ * The work is done by Sucrase, a real parser (vendored, see node/vendor/
+ * sucrase.js). It replaced the token rewriter in this file as the first choice
+ * after Hamur's ~900 files found a dozen more positions the rewriter read wrong:
+ * nothing inside a template's `${}` was stripped, `a < b ? x : a > b` read as
+ * type arguments, `readonly` after a line break, `this:` parameters, inline
+ * `type` specifiers. Sucrase keeps every line where it was, so stack frames
+ * still point at the source, and it does what TypeScript and Bun do with an
+ * import used only as a type: it removes it.
+ *
+ * The rewriter stays as the fallback for what Sucrase refuses outright (a
+ * `namespace` with values, for one), where it used to be the only path.
+ * @param {string} source
+ * @param {string} filename  used only to pick the mode by extension
+ * `keepUnusedImports` is for `Bun.Transpiler`, which measured against bun
+ * 1.3.14 keeps every value import, used or not, while `bun run` drops the ones
+ * used only as types (TypeScript's rule, and what the loader needs so an
+ * import from a types-only package does not go looking for it).
+ * @param {{ jsxPragma?: string, jsxFragment?: string, keepUnusedImports?: boolean }} [opts]
+ * @returns {string}
+ */
+export function transpileTypeScript(source, filename, opts) {
+  const isTsx = /\.(tsx|jsx)$/i.test(filename || "");
+  const isJsxOnly = /\.jsx$/i.test(filename || "");
+  const transforms = isJsxOnly ? ["jsx"] : isTsx ? ["typescript", "jsx"] : ["typescript"];
+  let code;
+  try {
+    code = sucraseTransform(source, {
+      transforms,
+      // Leave modern syntax alone; the engine underneath runs it.
+      disableESTransforms: true,
+      // Classic JSX with the project's pragma, as before. `production` keeps
+      // Sucrase from adding the dev-only `__self`/`__source` props.
+      jsxRuntime: "classic",
+      jsxPragma: (opts && opts.jsxPragma) || "React.createElement",
+      jsxFragmentPragma: (opts && opts.jsxFragment) || "React.Fragment",
+      production: true,
+      keepUnusedImports: !!(opts && opts.keepUnusedImports),
+      filePath: filename,
+    }).code;
+  } catch {
+    return legacyTranspile(source, filename, opts);
+  }
+  return isJsxOnly ? code : endKeywordFields(source, code);
+}
+
 /**
  * Return the transpiled JS if `filename` is a TS/JSX module that needs it, else
  * null (so the loader leaves plain JS/JSON untouched). Mirrors the shape of
  * maybePatchEsbuildInProcess / transpileEsm used elsewhere in the loader.
+ *
+ * Every `.ts` goes through the transform now. The old gate (`looksLikeTs`) let a
+ * file through raw when it saw no TypeScript, and missed TypeScript it did not
+ * know to look for (#74 was a file whose only TypeScript was a postfix `!`). A
+ * parser has nothing to gain from guessing first.
  */
 export function maybeTranspileTypeScript(source, filename, opts) {
   if (typeof source !== "string") return null;
-  const m = /\.(ts|mts|cts|tsx|jsx)$/i.exec(filename || "");
-  if (!m) return null;
-  const isTsx = /tsx|jsx/i.test(m[1]);
-  if (!isTsx && !looksLikeTs(source, false)) return null; // plain JS in a .ts wrapper
+  if (!/\.(ts|mts|cts|tsx|jsx)$/i.test(filename || "")) return null;
   try {
     return transpileTypeScript(source, filename, opts);
   } catch {

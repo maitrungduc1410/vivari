@@ -79,6 +79,23 @@ function err(s) { process.stderr.write(s + NL); }
 const argv = process.argv.slice(2);
 const cwd = process.cwd();
 
+// Bun's global --config (-c) names the bunfig.toml to read instead of ./bunfig.toml.
+// It goes before the subcommand or file (bun --config=x.toml run.ts) and is peeled off
+// here; the path is kept on the realm for the parts of the Bun global that read bunfig
+// (Bun.serve's [serve.static]), which this launcher installs into the same realm.
+(function peelConfigFlag() {
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    let value;
+    if (a.startsWith('--config=')) { value = a.slice(9); argv.splice(i, 1); }
+    else if (a === '--config' || a === '-c') { value = argv[i + 1]; argv.splice(i, 2); }
+    else if (a[0] !== '-') break;
+    else continue;
+    if (value) globalThis.__vvBunfigPath = path.resolve(cwd, value);
+    i--;
+  }
+})();
+
 function readJSON(p) {
   try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch (e) { return null; }
 }
@@ -159,9 +176,15 @@ function runFile(target, rest) {
     // A top-level-await entry evaluates to a promise; a rejection in it must not
     // become a silent exit either.
     if (started && typeof started.then === 'function') {
-      started.catch(function (e) { err('bun: ' + ((e && e.stack) || e)); process.exit(1); });
+      // process.exit() unwinds by throwing (see main().catch below), so an entry
+      // whose top level awaits and then exits lands here: that is its exit, not a crash.
+      started.catch(function (e) {
+        if (e && e.__processExit !== undefined) return;
+        err('bun: ' + ((e && e.stack) || e)); process.exit(1);
+      });
     }
   } catch (e) {
+    if (e && e.__processExit !== undefined) process.exit(e.__processExit);
     err('bun: ' + ((e && e.stack) || e));
     process.exit(1);
   }
@@ -304,6 +327,8 @@ function mapInstallArgs(sub, rest) {
     else if (a === '--optional') flags.push('--save-optional');
     else if (a === '--exact' || a === '-E') flags.push('--save-exact');
     else if (a === '--frozen-lockfile') flags.push('--no-save');
+    // Same flag, same meaning in both CLIs: skip lifecycle scripts.
+    else if (a === '--ignore-scripts') flags.push('--ignore-scripts');
     else if (a[0] === '-') { /* drop unknown bun-only flags */ }
     else pkgs.push(a);
   }

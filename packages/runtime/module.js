@@ -7,7 +7,7 @@
 // directory/index/package.json "main"), and bare specifiers walked up through
 // node_modules.
 
-import { transpileEsm, transpileEsmLive, rewriteCjsDynamicImport } from "./esm.js";
+import { transpileEsm, transpileEsmLive, esmBindingImportSpecs, rewriteCjsDynamicImport } from "./esm.js";
 import { fileUrlSpecifierToPath } from "./file-url.js";
 import { maybePatchEsbuildInProcess } from "./esbuild-inproc-patch.js";
 import { maybePatchPnpmStoreAliases } from "./toolchain-shims.js";
@@ -228,13 +228,19 @@ export function createModuleSystem({ fs, path, builtins, process, globals, nodeM
   // candidate in condition order and take the first that exists; loading the ESM
   // build is safe because this runtime transpiles ESM to CJS at load.
   const EXPORT_CONDITIONS = ["node", "require", "default", "import"];
+  // A bun process also matches "bun", ahead of the rest, as real Bun does. Packages
+  // written for Bun point it at their TypeScript source and "node" at a build; Hamur
+  // does, and its plugins import `hamur/kit` from a bun process, so reading "node"
+  // there loaded the dist copy beside the source copy the app already had: two
+  // instances of one module, and `useHamur()` failing in the one with no context.
+  const BUN_EXPORT_CONDITIONS = ["bun", ...EXPORT_CONDITIONS];
   function conditionTargets(val, out = []) {
     if (typeof val === "string") {
       out.push(val);
     } else if (Array.isArray(val)) {
       for (const v of val) conditionTargets(v, out);
     } else if (val && typeof val === "object") {
-      for (const c of EXPORT_CONDITIONS) {
+      for (const c of globalThis.Bun ? BUN_EXPORT_CONDITIONS : EXPORT_CONDITIONS) {
         if (Object.prototype.hasOwnProperty.call(val, c)) conditionTargets(val[c], out);
       }
     }
@@ -389,6 +395,22 @@ export function createModuleSystem({ fs, path, builtins, process, globals, nodeM
       cur = parent;
     }
     return null;
+  }
+
+  function importsModuleInProgress(esmSrc, fromDir) {
+    for (const spec of esmBindingImportSpecs(esmSrc)) {
+      let r;
+      try {
+        r = resolveFilename(spec, fromDir);
+      } catch {
+        continue;
+      }
+      if (r && !r.builtin) {
+        const m = cache[r.id];
+        if (m && !m.loaded) return true;
+      }
+    }
+    return false;
   }
 
   function resolveFilename(request, fromDir) {
@@ -654,6 +676,19 @@ export function createModuleSystem({ fs, path, builtins, process, globals, nodeM
         esmSource = source;
         source = esm;
         isEsm = true;
+        // A back-edge of an import cycle: this module binds a name from a module
+        // that is still evaluating (an ancestor on the require stack). The eager
+        // snapshot would read it in its TDZ, and the retry below would then run the
+        // module a SECOND time in a fresh scope, while cycle partners that already
+        // took this module's hoisted functions from the aborted first run keep
+        // calling those, whose imports never initialise (Hamur's typegen.ts:
+        // "Cannot access 'doorRoots' before initialization", from a function a
+        // partner held). Real ESM reads such bindings lazily, so start live here
+        // and never run an attempt that can abort halfway.
+        if (importsModuleInProgress(esmSource, path.dirname(filename))) {
+          const live = transpileEsmLive(esmSource, filename);
+          if (live != null) source = live;
+        }
       }
     }
     // Pure CJS still needs its dynamic `import()` routed through our loader (ESM

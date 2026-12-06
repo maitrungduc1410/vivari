@@ -839,6 +839,28 @@ export function transpileEsm(source, filename) {
  * cycle still can't be satisfied (the source truly isn't ready yet — same as real ESM
  * would deadlock/return undefined). Returns null for non-ESM (same contract as transpileEsm).
  */
+// The specifiers of the static imports that bind a NAME (default or named): the
+// ones whose eager snapshot (`const X = m.X`) can hit a binding still in its TDZ.
+// Side-effect and namespace imports read nothing eagerly. module.js uses this to
+// pick the live variant up front for a module that imports one still loading.
+export function esmBindingImportSpecs(source) {
+  let parsed;
+  try {
+    parsed = parse(source, "module");
+  } catch {
+    return [];
+  }
+  const out = [];
+  for (const imp of parsed[0]) {
+    if (imp.t !== T_STATIC || imp.n == null) continue;
+    const stmt = source.slice(imp.ss, imp.se);
+    if (stmt.startsWith("export")) continue;
+    const c = parseImportClause(stmt.slice(6).trimStart());
+    if (!c.sideEffect && (c.default || c.named.length)) out.push(imp.n);
+  }
+  return out;
+}
+
 export function transpileEsmLive(source, filename) {
   let parsed;
   try {

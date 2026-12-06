@@ -109,7 +109,7 @@ export function scanSource(code, loader, method = "scan") {
   const ext = resolveLoaderExt(loader) || ".tsx";
   // `.js` is left alone for the same reason module.js leaves it alone: routing
   // plain JavaScript through the type stripper is what that gate prevents.
-  const js = ext === ".js" ? src : transpileTypeScript(src, "input" + ext);
+  const js = ext === ".js" ? src : transpileTypeScript(src, "input" + ext, { keepUnusedImports: true });
 
   let lexed;
   try {
@@ -163,7 +163,7 @@ export function makeTranspilerClass() {
     transformSync(code, loaderOrOpts) {
       const loader = typeof loaderOrOpts === "string" ? loaderOrOpts : this._opts.loader;
       const ext = resolveLoaderExt(loader) || ".tsx";
-      return transpileTypeScript(decodeSource(code, "transformSync"), "input" + ext);
+      return transpileTypeScript(decodeSource(code, "transformSync"), "input" + ext, { keepUnusedImports: true });
     }
     async transform(code, loader) { return this.transformSync(code, loader); }
     scan(code, loader) { return bunScan(code, loader === undefined ? this._opts.loader : loader); }

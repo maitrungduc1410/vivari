@@ -100,6 +100,8 @@ export const REGISTRY = "https://registry.npmjs.org";
 // two cannot be BOOTED in this VM at all — measured with and without a lock,
 // identically — and `vitest` has no port to bind, so the gate below cannot
 // produce the evidence this list requires. See NOT_BOOTABLE.
+// `hamur` is eligible too and is in neither list: it installs in the VM, but its
+// dev server cannot start yet, so neither claim has evidence to rest on.
 //
 // The gate for every id below is scripts/spike-template-locks.mjs, which
 // installs each one in the VM from this exact generated file — with the

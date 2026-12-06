@@ -7702,6 +7702,159 @@ button { padding: .6rem 1.2rem; border-radius: 8px; border: 1px solid #00dc82; b
   };
 }
 
+// ── Hamur ────────────────────────────────────────────────────────────────────
+// Hamur (hamur.dev) is a full-stack framework that runs on Bun's own APIs:
+// `Bun.build` for the client and SSR bundles, `Bun.serve` with an HTML import
+// and `development.hmr` for the dev server, and its sources ship as `.ts`. This
+// is the html starter `bun create hamur` writes, minus its editor, agent and
+// test files, pinned to 0.0.3.
+//
+// It installs in the VM (including the postinstall `hamur typegen`), but the dev
+// server does not start yet: Hamur's dev runner is Bun's full-stack dev server
+// (an HTML import served by `Bun.serve({ routes, development: { hmr } })` with
+// bunfig `[serve.static]` plugins, and `Bun.build({ splitting, sourcemap })` for
+// SSR), which the Bun shim does not have. scripts/spike-hamur.mjs runs this
+// template's own install and dev command and stays red until those land.
+function hamurTemplate(): TemplateDef {
+  return {
+    manifest: {
+      id: "hamur",
+      framework: "hamur",
+      icon: "hamur",
+      category: "Fullstack",
+      name: "Hamur",
+      language: "TypeScript",
+      description: "Hamur — full-stack framework on Bun (pages, loaders, server handlers)",
+      port: 3000,
+      openPath: "/",
+      entry: "app/pages/index.ts",
+      hmr: false,
+      reload: false,
+      install: "bun install",
+      dev: "bun run dev",
+      experimental: true,
+    },
+    files: {
+      "package.json": `{
+  "name": "hamur-app",
+  "private": true,
+  "type": "module",
+  "imports": {
+    "#app/*": "./app/*",
+    "#shared/*": "./shared/*"
+  },
+  "scripts": {
+    "dev": "hamur dev",
+    "build": "hamur build",
+    "preview": "hamur preview",
+    "typecheck": "hamur typecheck",
+    "postinstall": "hamur typegen"
+  },
+  "dependencies": {
+    "@hamur/adapter-html": "0.0.3",
+    "hamur": "0.0.3"
+  },
+  "devDependencies": {
+    "@hamur/devtools": "0.0.3",
+    "@types/bun": "^1.4.4",
+    "typescript": "^7.0.2"
+  }
+}
+`,
+      "hamur.config.ts": `import { defineConfig } from "hamur"
+import devtools from "@hamur/devtools"
+
+export default defineConfig({ framework: "html", modules: [devtools] })
+`,
+      "tsconfig.json": `{
+  "extends": "./.hamur/tsconfig.json",
+  "files": [],
+  "include": [],
+  "references": [
+    { "path": "./.hamur/tsconfig.app.json" },
+    { "path": "./.hamur/tsconfig.server.json" },
+    { "path": "./.hamur/tsconfig.shared.json" },
+    { "path": "./.hamur/tsconfig.node.json" }
+  ]
+}
+`,
+      ".gitignore": `node_modules
+.hamur
+.output
+.env
+.env.*
+!.env.example
+.data/
+`,
+      "app/layouts/default.ts": `import { Link } from "@hamur/adapter-html"
+import type { HtmlProps } from "@hamur/adapter-html"
+
+export default function DefaultLayout({ children }: HtmlProps): string {
+  return \`<div>
+  <header>
+    <nav>\${Link({ to: "/", children: "Home" })} \${Link({ to: "/about", children: "About" })} \${Link({ to: "/blog/hello", children: "Blog" })}</nav>
+  </header>
+  \${children}
+</div>\`
+}
+`,
+      "app/pages/index.ts": `import { useHead, useRoute } from "@hamur/adapter-html"
+
+export default function Home(): string {
+  const route = useRoute()
+  useHead({ title: "Home" })
+  return \`<main>
+  <h1>Hamur on Vivari</h1>
+  <p>Route: \${route.path}</p>
+</main>\`
+}
+`,
+      "app/pages/about.ts": `import { Link, useHead } from "@hamur/adapter-html"
+
+export default function About(): string {
+  useHead({ title: "About" })
+  return \`<main>
+  <h1>About</h1>
+  <p>Edit <code>app/pages/about.ts</code> and save to see this page change.</p>
+  \${Link({ to: "/", children: "Home" })}
+</main>\`
+}
+`,
+      "app/pages/blog/[slug].ts": `import { Link, useData, useHead, useRoute } from "@hamur/adapter-html"
+
+export default function Post(): string {
+  const { params } = useRoute()
+  const data = useData<{ title: string; loadedAt: string }>()
+  useHead({ title: data.title })
+  return \`<main>
+  <h1>\${data.title}</h1>
+  <p>Slug: \${params.slug}</p>
+  <p>Loaded at \${data.loadedAt}</p>
+  \${Link({ to: "/", children: "Home" })}
+</main>\`
+}
+`,
+      "app/pages/blog/[slug].load.ts": `import type { Load } from "hamur/app"
+
+export const load = (({ params }) => ({
+  title: \`Post \${params.slug}\`,
+  loadedAt: new Date().toISOString(),
+})) satisfies Load
+`,
+      "server/index.ts": `export { hello } from "./hello.ts"
+`,
+      "server/hello.ts": `import { defineHandler } from "hamur/server"
+
+export const hello = defineHandler({
+  route: "/api/hello",
+  method: "GET",
+  handler: () => ({ message: "Hello from Hamur" }),
+})
+`,
+    },
+  };
+}
+
 // ── SvelteKit ────────────────────────────────────────────────────────────────
 // On Vite 8, like the plain `svelte` template two screens up. Both were held back by
 // the rolldown-on-wasi panic on a SECOND dep-optimize pass, which rolldown has fixed,
@@ -11453,6 +11606,7 @@ export const TEMPLATES: TemplateDef[] = [
   nextTemplate(false),
   nuxtTemplate(),
   svelteKitTemplate(),
+  hamurTemplate(),
   remixTemplate(),
   astroTemplate(),
   // Docs

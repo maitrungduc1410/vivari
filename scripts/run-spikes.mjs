@@ -578,6 +578,11 @@ const SPIKES = [
   // completing: it asserts `/` comes back server-RENDERED, since the panic's shape
   // was a dev server that bound its port and then served nothing.
   { name: "sveltekit", file: "spike-sveltekit.mjs", net: true, vendor: VENDORS.locks, timeout: 600000 },
+  // The shipped Hamur template (a Bun framework): `bun install`, `bun run dev`, GET /.
+  // The install passes; the dev server is red until the Bun shim has HTML imports and
+  // Bun.serve's dev bundler. The template stays experimental until this passes. No
+  // `vendor`: Hamur is not in the lock COVERAGE.
+  { name: "hamur", file: "spike-hamur.mjs", net: true, needsWasm: true, timeout: 600000 },
   // Python: the WSGI/ASGI bridge + the seven Python templates, driven against real
   // Pyodide. Kernel-free by necessity (bootPyodide can't be reached from Node —
   // see the header of the spike), so it proves Python semantics and protocol
