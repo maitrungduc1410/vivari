@@ -1,5 +1,5 @@
-// VENDORED VERBATIM from Node.js v24.18.0 — lib/internal/streams/pipeline.js
-// Source: https://github.com/nodejs/node/blob/v24.18.0/lib/internal/streams/pipeline.js
+// VENDORED VERBATIM from Node.js v26.14.0 — lib/internal/streams/pipeline.js
+// Source: https://github.com/nodejs/node/blob/v26.14.0/lib/internal/streams/pipeline.js
 // Wrapped as a builtin factory. Runs unmodified over our internalBinding layer (Path B).
 // Do not edit the body.
 export default function (exports, require, module, process, internalBinding, primordials) {
@@ -10,13 +10,17 @@ export default function (exports, require, module, process, internalBinding, pri
 
 const {
   ArrayIsArray,
+  ObjectDefineProperty,
   Promise,
   SymbolAsyncIterator,
   SymbolDispose,
 } = primordials;
 
 const { eos } = require('internal/streams/end-of-stream');
-const { once } = require('internal/util');
+const {
+  once,
+  promisify: { custom: customPromisify },
+} = require('internal/util');
 const destroyImpl = require('internal/streams/destroy');
 const Duplex = require('internal/streams/duplex');
 const {
@@ -474,6 +478,13 @@ function pipe(src, dst, finish, finishOnlyHandleError, { end }) {
   return eos(dst, { readable: false, writable: true }, finish);
 }
 
-module.exports = { pipelineImpl, pipeline };
+ObjectDefineProperty(pipeline, customPromisify, {
+  __proto__: null,
+  enumerable: true,
+  get() {
+    return require('stream/promises').pipeline;
+  },
+});
 
+module.exports = { pipelineImpl, pipeline };
 }

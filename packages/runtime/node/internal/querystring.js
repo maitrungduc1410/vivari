@@ -1,5 +1,5 @@
-// VENDORED VERBATIM from Node.js v24.18.0 — lib/internal/querystring.js
-// Source: https://github.com/nodejs/node/blob/v24.18.0/lib/internal/querystring.js
+// VENDORED VERBATIM from Node.js v26.14.0 — lib/internal/querystring.js
+// Source: https://github.com/nodejs/node/blob/v26.14.0/lib/internal/querystring.js
 // Wrapped as a builtin factory (exports, require, module, process, internalBinding, primordials).
 // Do not edit the body; this is Node's real internal/querystring module (Path B).
 export default function (exports, require, module, process, internalBinding, primordials) {
@@ -21,6 +21,12 @@ for (let i = 0; i < 256; ++i)
   hexTable[i] = '%' +
                 StringPrototypeToUpperCase((i < 16 ? '0' : '') +
                                            NumberPrototypeToString(i, 16));
+
+const latin1HexTable = new Array(128);
+for (let codePoint = 0x80; codePoint < 0x100; codePoint++) {
+  latin1HexTable[codePoint - 0x80] = hexTable[0xC0 | (codePoint >> 6)] +
+                                  hexTable[0x80 | (codePoint & 0x3F)];
+}
 
 const isHexTable = new Int8Array([
   0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 0 - 15
@@ -81,8 +87,8 @@ function encodeStr(str, noEscapeTable, hexTable) {
     // Multi-byte characters ...
     if (c < 0x800) {
       lastPos = i + 1;
-      out += hexTable[0xC0 | (c >> 6)] +
-             hexTable[0x80 | (c & 0x3F)];
+      out += c < 0x100 ? latin1HexTable[c - 0x80] :
+        hexTable[0xC0 | (c >> 6)] + hexTable[0x80 | (c & 0x3F)];
       continue;
     }
     if (c < 0xD800 || c >= 0xE000) {

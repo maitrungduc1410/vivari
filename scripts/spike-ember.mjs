@@ -7,16 +7,25 @@
 // force svelte/qwik to carry a copy do not apply here.
 //
 // Vite 8, deliberately, and this is the finding the template rests on. The
-// rolldown-wasi tokio panic that pins Svelte to Vite 7 needs TWO rolldown dep-optimize
-// passes in one process — a client optimize followed by an SSR one — because the napi
-// tokio runtime is torn down after the first bundle and never re-inits under wasi.
-// @embroider/vite configures no ssr environment and forces no SSR optimize: an Ember
-// app is a client-rendered SPA (FastBoot is separate and opt-in), so it runs exactly
-// ONE pass and never reaches the second. Measured, not assumed — the gate below
-// requires `.vite/deps` to be non-empty, so the client optimize has to have RUN and
-// SURVIVED for this spike to pass. It also carries @rolldown/binding-wasm32-wasi as a
-// devDependency, which every Vite 8 template must declare for itself since rolldown
-// 1.2.2 dropped it from optionalDependencies (AGENTS.md).
+// rolldown-wasi tokio panic that once pinned Svelte to Vite 7 needs TWO
+// rolldown dep-optimize passes in one process (a client optimize followed by an SSR
+// one) because the napi tokio runtime is torn down after the first bundle and never
+// re-inits under wasi. @embroider/vite configures no ssr environment and forces no SSR
+// optimize: an Ember app is a client-rendered SPA (FastBoot is separate and opt-in),
+// so it runs exactly ONE pass and never reaches the second.
+//
+// The gate below is NOT evidence for that one-pass claim, and used to say it was. It
+// requires `.vite/deps` to be non-empty, which proves the CLIENT optimize ran and
+// survived; a two-pass run satisfies it just as well. The second pass's own artifact
+// is `.vite/deps_ssr` (see spike-svelte.mjs, which asserts it where the pass is meant
+// to happen) and measured that way Ember's tree holds only `deps`, so the claim stands
+// on its own measurement rather than on this gate. Asserting the ABSENCE here was
+// deliberately not added: it is the weak direction, and the panic it would guard
+// against is fixed upstream.
+//
+// It also carries @rolldown/binding-wasm32-wasi as a devDependency, which a Vite 8
+// template had to declare for itself between rolldown 1.2.2 and 1.3, where rolldown
+// lists it again (AGENTS.md).
 //
 // ── WHY THE MARKERS BELOW ARE WHAT THEY ARE ───────────────────────────────────────
 // Compiling a `.gjs` is TWO stages: content-tag rewrites `<template>` into a

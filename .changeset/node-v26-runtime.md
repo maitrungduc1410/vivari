@@ -1,0 +1,5 @@
+---
+"@vivari/core": minor
+---
+
+The in-browser Node runtime moves from v24 to v26.14.0. `process.version` reports `v26.14.0`, and the vendored `lib/` and `internal/` modules are that release's own sources, so guest code sees Node 26 behaviour: the new `fs.mkstemp`, `util.debounce`/`util.throttle`, the `zlib.crc32c` checksum, `node:sqlite`'s `Database`/`Statement` names (the `*Sync` names still work) and binding `undefined` as NULL, and `fs.watch`'s `ignore` option. `timers/promises` is Node's own module too, so it gains `scheduler.wait`/`scheduler.yield`, rejects bad arguments with Node's error codes, and its `setInterval` no longer drops ticks that fire while the loop body is busy. `process.emitWarning` exists now, with Node's default stderr output; it was missing, so vendored code that warns used to throw instead. `diagnostics_channel` is Node's real module, so subscribers now receive what is published (it was an inert stub), including the `net` and `http` channels. `punycode` and `Buffer()` warn only for the user's own code, not for a dependency's. Colour detection for `util.styleText` follows Node 26, where `FORCE_COLOR` wins over `NO_COLOR` with a warning.

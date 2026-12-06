@@ -1,5 +1,5 @@
-// VENDORED VERBATIM from Node.js v24.18.0 — lib/internal/net.js
-// Source: https://github.com/nodejs/node/blob/v24.18.0/lib/internal/net.js
+// VENDORED VERBATIM from Node.js v26.14.0 — lib/internal/net.js
+// Source: https://github.com/nodejs/node/blob/v26.14.0/lib/internal/net.js
 // Wrapped as a builtin factory. Runs unmodified over our internalBinding layer (Path B).
 // Do not edit the body.
 export default function (exports, require, module, process, internalBinding, primordials) {
@@ -8,6 +8,7 @@ export default function (exports, require, module, process, internalBinding, pri
 const {
   RegExp,
   RegExpPrototypeTest,
+  StringPrototypeIndexOf,
   Symbol,
 } = primordials;
 
@@ -51,6 +52,11 @@ function isIPv4(s) {
  * @returns {boolean}
  */
 function isIPv6(s) {
+  if (typeof s === 'string') {
+    // IPv6 always contains ':'. Skip the regex for IPv4 and hostnames.
+    if (s.length < 2 || StringPrototypeIndexOf(s, ':') === -1)
+      return false;
+  }
   // TODO(aduh95): Replace RegExpPrototypeTest with RegExpPrototypeExec when it
   // no longer creates a perf regression in the dns benchmark.
   // eslint-disable-next-line node-core/avoid-prototype-pollution
@@ -99,7 +105,9 @@ function isLoopback(host) {
     hostLower === 'localhost' ||
     hostLower.startsWith('127.') ||
     hostLower === '[::1]' ||
-    hostLower === '[0:0:0:0:0:0:0:1]'
+    hostLower === '::1' ||
+    hostLower === '[0:0:0:0:0:0:0:1]' ||
+    hostLower === '0:0:0:0:0:0:0:1'
   );
 }
 
@@ -108,6 +116,8 @@ module.exports = {
   kSetNoDelay: Symbol('kSetNoDelay'),
   kSetKeepAlive: Symbol('kSetKeepAlive'),
   kSetKeepAliveInitialDelay: Symbol('kSetKeepAliveInitialDelay'),
+  kSetKeepAliveInterval: Symbol('kSetKeepAliveInterval'),
+  kSetKeepAliveCount: Symbol('kSetKeepAliveCount'),
   isIP,
   isIPv4,
   isIPv6,
@@ -115,5 +125,4 @@ module.exports = {
   normalizedArgsSymbol: Symbol('normalizedArgs'),
   isLoopback,
 };
-
 }

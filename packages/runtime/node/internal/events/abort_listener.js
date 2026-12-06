@@ -1,11 +1,12 @@
-// VENDORED VERBATIM from Node.js v24.18.0 — lib/internal/events/abort_listener.js
-// Source: https://github.com/nodejs/node/blob/v24.18.0/lib/internal/events/abort_listener.js
+// VENDORED VERBATIM from Node.js v26.14.0 — lib/internal/events/abort_listener.js
+// Source: https://github.com/nodejs/node/blob/v26.14.0/lib/internal/events/abort_listener.js
 // Wrapped as a builtin factory. Runs unmodified over our internalBinding layer (Path B).
 // Do not edit the body.
 export default function (exports, require, module, process, internalBinding, primordials) {
 'use strict';
 
 const {
+  ObjectFreeze,
   SymbolDispose,
 } = primordials;
 const {
@@ -20,6 +21,8 @@ const {
 
 let queueMicrotask;
 let kResistStopPropagation;
+let abortListenerOptions;
+let eventTarget;
 
 /**
  * @param {AbortSignal} signal
@@ -36,11 +39,25 @@ function addAbortListener(signal, listener) {
   let removeEventListener;
   if (signal.aborted) {
     queueMicrotask ??= require('internal/process/task_queues').queueMicrotask;
-    queueMicrotask(() => listener());
+    eventTarget ??= require('internal/event_target');
+    let disposed = false;
+    queueMicrotask(() => {
+      if (disposed) return;
+      const { Event, kIsBeingDispatched, kTarget, kTrustEvent } = eventTarget;
+      const event = new Event('abort', { [kTrustEvent]: true });
+      event[kTarget] = signal;
+      event[kIsBeingDispatched] = true;
+      listener(event);
+      event[kIsBeingDispatched] = false;
+    });
+    removeEventListener = () => {
+      disposed = true;
+    };
   } else {
     kResistStopPropagation ??= require('internal/event_target').kResistStopPropagation;
+    abortListenerOptions ??= ObjectFreeze({ __proto__: null, once: true, [kResistStopPropagation]: true });
     // TODO(atlowChemi) add { subscription: true } and return directly
-    signal.addEventListener('abort', listener, { __proto__: null, once: true, [kResistStopPropagation]: true });
+    signal.addEventListener('abort', listener, abortListenerOptions);
     removeEventListener = () => {
       signal.removeEventListener('abort', listener);
     };
@@ -57,5 +74,4 @@ module.exports = {
   __proto__: null,
   addAbortListener,
 };
-
 }

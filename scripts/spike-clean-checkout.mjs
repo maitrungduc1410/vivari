@@ -131,9 +131,11 @@ let absent = [];
   // agree there; locally, archiving HEAD would gate the last commit and quietly
   // pass a change that has not been committed yet.
   tree = fs.mkdtempSync(path.join(os.tmpdir(), "vv-clean-"));
+  let copied = 0;
   for (const rel of tracked) {
     const from = path.join(ROOT, rel);
-    if (!fs.existsSync(from)) continue; // deleted-but-tracked
+    if (!fs.existsSync(from)) continue; // deleted-but-tracked: an uncommitted deletion
+    copied++;
     const to = path.join(tree, rel);
     fs.mkdirSync(path.dirname(to), { recursive: true });
     fs.copyFileSync(from, to);
@@ -155,7 +157,7 @@ let absent = [];
   // no `.git`, `ci-tiers` dies "fatal: not a git repository", and the answer
   // looks like a seventh regression instead of a missing fixture.
   ok(
-    git(["ls-files"], tree).split("\n").filter(Boolean).length === tracked.length,
+    git(["ls-files"], tree).split("\n").filter(Boolean).length === copied,
     "…and git can see all of them there, which the gates that ask it what is tracked need",
   );
 

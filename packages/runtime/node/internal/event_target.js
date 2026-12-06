@@ -10,6 +10,10 @@ export default function (exports, require, module, process, internalBinding, pri
 
   const kResistStopPropagation = Symbol("kResistStopPropagation");
   const kEvents = Symbol("kEvents");
+  // Upstream's option key for a weakly-held listener (stream operators pass it).
+  // The host EventTarget ignores options it does not know, so the listener is
+  // simply held strongly.
+  const kWeakHandler = Symbol("kWeak");
 
   const isEventTarget = (obj) =>
     obj != null &&
@@ -19,6 +23,7 @@ export default function (exports, require, module, process, internalBinding, pri
   module.exports = {
     kResistStopPropagation,
     kEvents,
+    kWeakHandler,
     isEventTarget,
     EventTarget: globalThis.EventTarget,
     Event: globalThis.Event,

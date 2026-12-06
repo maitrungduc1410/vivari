@@ -384,6 +384,32 @@ export function createBufferBinding() {
     kStringMaxLength: 536870888,
 
     byteLengthUtf8: (str) => encoder.encode(str).length,
+    // Node 26 splits the hot path out; same answer.
+    byteLengthUtf8Fast: (str) => encoder.encode(str).length,
+    // buffer.isLatin1(string): every UTF-16 code unit fits in one byte.
+    isLatin1: (str) => {
+      for (let i = 0; i < str.length; i++) if (str.charCodeAt(i) > 0xff) return false;
+      return true;
+    },
+    // buffer.stringLength(bytes, 'utf8'): UTF-16 length the bytes decode to.
+    stringLengthUtf8: (input) => utf8Decoder.decode(unshare(asBytes(input))).length,
+    // http.websocketMask / websocketUnmask (RFC 6455 §5.3): XOR `length` bytes of
+    // `source` with the 4-byte key packed little-endian into `maskValue`, into
+    // `output` at `offset`. False would mean an immutable output buffer, which
+    // nothing here can produce.
+    mask: (source, output, offset, length, maskValue) => {
+      // Copy first: source and output may overlap (websocketUnmask is in place).
+      const src = asBytes(source).slice(0, length);
+      const out = asBytes(output);
+      for (let i = 0; i < length; i++) out[offset + i] = src[i] ^ ((maskValue >>> ((i & 3) * 8)) & 0xff);
+      return true;
+    },
+    // Byte offset into `ab` where an `alignment`-aligned region starts. Upstream
+    // reads the backing store's address; JS cannot, and nothing here depends on
+    // the address (the alignment is a SIMD/cache-line optimisation in C++), so
+    // the region starts at 0. `ab` is over-allocated by the padding, so the
+    // `size` bytes still fit.
+    arrayBufferAlignedOffset: () => 0,
     compare,
     compareOffset,
     copy,

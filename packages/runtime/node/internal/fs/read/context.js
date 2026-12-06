@@ -1,5 +1,5 @@
-// VENDORED VERBATIM from Node.js v24.18.0 — lib/internal/fs/read/context.js
-// Source: https://github.com/nodejs/node/blob/v24.18.0/lib/internal/fs/read/context.js
+// VENDORED VERBATIM from Node.js v26.14.0 — lib/internal/fs/read/context.js
+// Source: https://github.com/nodejs/node/blob/v26.14.0/lib/internal/fs/read/context.js
 // Wrapped as a builtin factory. Drives async fs.readFile via internalBinding(fs).
 // Do not edit the body.
 export default function (exports, require, module, process, internalBinding, primordials) {
@@ -16,6 +16,9 @@ const {
     kReadFileBufferLength,
     kReadFileUnknownBufferLength,
   },
+  createReadFileBufferTooSmallError,
+  getReadFileBuffer,
+  getReadFileBufferByteLengthName,
 } = require('internal/fs/utils');
 
 const { Buffer } = require('buffer');
@@ -33,7 +36,29 @@ function readFileAfterRead(err, bytesRead) {
   if (err)
     return context.close(err);
 
+  if (context.checkOverflow) {
+    context.checkOverflow = false;
+
+    if (bytesRead !== 0) {
+      return context.close(createReadFileBufferTooSmallError(
+        context.bufferByteLengthName,
+        context.buffer.byteLength,
+      ));
+    }
+
+    return context.close();
+  }
+
   context.pos += bytesRead;
+
+  if (context.userBuffer) {
+    if (context.pos === context.size || bytesRead === 0) {
+      context.close();
+    } else {
+      context.read();
+    }
+    return;
+  }
 
   if (context.pos === context.size || bytesRead === 0) {
     context.close();
@@ -57,12 +82,15 @@ function readFileAfterClose(err) {
     return callback(aggregateTwoErrors(err, context.err));
 
   try {
-    if (context.size === 0)
+    if (context.userBuffer) {
+      buffer = context.buffer.subarray(0, context.pos);
+    } else if (context.size === 0) {
       buffer = Buffer.concat(context.buffers, context.pos);
-    else if (context.pos < context.size)
+    } else if (context.pos < context.size) {
       buffer = context.buffer.slice(0, context.pos);
-    else
+    } else {
       buffer = context.buffer;
+    }
 
     if (context.encoding)
       buffer = buffer.toString(context.encoding);
@@ -74,7 +102,7 @@ function readFileAfterClose(err) {
 }
 
 class ReadFileContext {
-  constructor(callback, encoding) {
+  constructor(callback, options) {
     this.fd = undefined;
     this.isUserFd = undefined;
     this.size = 0;
@@ -82,9 +110,31 @@ class ReadFileContext {
     this.buffers = null;
     this.buffer = null;
     this.pos = 0;
-    this.encoding = encoding;
+    this.encoding = options.encoding;
+    this.options = options;
     this.err = null;
     this.signal = undefined;
+    this.userBuffer = false;
+    this.bufferByteLengthName = null;
+    this.overflowBuffer = null;
+    this.checkOverflow = false;
+  }
+
+  prepare() {
+    const buffer = getReadFileBuffer(this.options, this.size);
+
+    if (buffer !== undefined) {
+      this.buffer = buffer;
+      this.userBuffer = true;
+      this.bufferByteLengthName = getReadFileBufferByteLengthName(this.options);
+      return;
+    }
+
+    if (this.size === 0) {
+      this.buffers = [];
+    } else {
+      this.buffer = Buffer.allocUnsafeSlow(this.size);
+    }
   }
 
   read() {
@@ -96,7 +146,25 @@ class ReadFileContext {
       return this.close(
         new AbortError(undefined, { cause: this.signal.reason }));
     }
-    if (this.size === 0) {
+
+    if (this.userBuffer) {
+      if (this.size === 0) {
+        buffer = this.buffer;
+        offset = this.pos;
+        length = this.buffer.byteLength - this.pos;
+
+        if (length === 0) {
+          buffer = this.overflowBuffer ??= Buffer.allocUnsafeSlow(1);
+          offset = 0;
+          length = 1;
+          this.checkOverflow = true;
+        }
+      } else {
+        buffer = this.buffer;
+        offset = this.pos;
+        length = MathMin(kReadFileBufferLength, this.size - this.pos);
+      }
+    } else if (this.size === 0) {
       buffer = Buffer.allocUnsafeSlow(kReadFileUnknownBufferLength);
       offset = 0;
       length = kReadFileUnknownBufferLength;
@@ -132,5 +200,4 @@ class ReadFileContext {
 }
 
 module.exports = ReadFileContext;
-
 }

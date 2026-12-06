@@ -1,5 +1,5 @@
-// VENDORED VERBATIM from Node.js v24.18.0 — lib/internal/streams/operators.js
-// Source: https://github.com/nodejs/node/blob/v24.18.0/lib/internal/streams/operators.js
+// VENDORED VERBATIM from Node.js v26.14.0 — lib/internal/streams/operators.js
+// Source: https://github.com/nodejs/node/blob/v26.14.0/lib/internal/streams/operators.js
 // Wrapped as a builtin factory. Runs unmodified over our internalBinding layer (Path B).
 // Do not edit the body.
 export default function (exports, require, module, process, internalBinding, primordials) {
@@ -11,10 +11,13 @@ const {
   MathFloor,
   Number,
   NumberIsNaN,
+  ObjectDefineProperty,
+  ObjectKeys,
   Promise,
   PromisePrototypeThen,
   PromiseReject,
   PromiseResolve,
+  ReflectApply,
   Symbol,
 } = primordials;
 
@@ -23,6 +26,7 @@ const { AbortController, AbortSignal } = require('internal/abort_controller');
 const {
   AbortError,
   codes: {
+    ERR_ILLEGAL_CONSTRUCTOR,
     ERR_MISSING_ARGS,
     ERR_OUT_OF_RANGE,
   },
@@ -35,6 +39,7 @@ const {
 } = require('internal/validators');
 const { kWeakHandler, kResistStopPropagation } = require('internal/event_target');
 const { finished } = require('internal/streams/end-of-stream');
+const Stream = require('stream');
 
 const kEmpty = Symbol('kEmpty');
 const kEof = Symbol('kEof');
@@ -376,7 +381,7 @@ function take(number, options = undefined) {
   }.call(this);
 }
 
-module.exports.streamReturningOperators = {
+const streamReturningOperators = {
   drop,
   filter,
   flatMap,
@@ -384,7 +389,7 @@ module.exports.streamReturningOperators = {
   take,
 };
 
-module.exports.promiseReturningOperators = {
+const promiseReturningOperators = {
   every,
   forEach,
   reduce,
@@ -393,4 +398,33 @@ module.exports.promiseReturningOperators = {
   find,
 };
 
+const streamKeys = ObjectKeys(streamReturningOperators);
+for (let i = 0; i < streamKeys.length; i++) {
+  const key = streamKeys[i];
+  const op = streamReturningOperators[key];
+  function fn(...args) {
+    if (new.target) {
+      throw new ERR_ILLEGAL_CONSTRUCTOR();
+    }
+    return Stream.Readable.from(ReflectApply(op, this, args));
+  }
+  ObjectDefineProperty(fn, 'name', { __proto__: null, value: op.name });
+  ObjectDefineProperty(fn, 'length', { __proto__: null, value: op.length });
+  module.exports[key] = fn;
+}
+
+const promiseKeys = ObjectKeys(promiseReturningOperators);
+for (let i = 0; i < promiseKeys.length; i++) {
+  const key = promiseKeys[i];
+  const op = promiseReturningOperators[key];
+  function fn(...args) {
+    if (new.target) {
+      throw new ERR_ILLEGAL_CONSTRUCTOR();
+    }
+    return ReflectApply(op, this, args);
+  }
+  ObjectDefineProperty(fn, 'name', { __proto__: null, value: op.name });
+  ObjectDefineProperty(fn, 'length', { __proto__: null, value: op.length });
+  module.exports[key] = fn;
+}
 }

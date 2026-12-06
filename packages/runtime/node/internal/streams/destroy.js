@@ -1,5 +1,5 @@
-// VENDORED VERBATIM from Node.js v24.18.0 — lib/internal/streams/destroy.js
-// Source: https://github.com/nodejs/node/blob/v24.18.0/lib/internal/streams/destroy.js
+// VENDORED VERBATIM from Node.js v26.14.0 — lib/internal/streams/destroy.js
+// Source: https://github.com/nodejs/node/blob/v26.14.0/lib/internal/streams/destroy.js
 // Wrapped as a builtin factory. Runs unmodified over our internalBinding layer (Path B).
 // Do not edit the body.
 export default function (exports, require, module, process, internalBinding, primordials) {
@@ -187,6 +187,7 @@ function undestroy() {
     r.errored = null;
     r.errorEmitted = false;
     r.reading = false;
+    r.fastChunk = null;
     r.ended = r.readable === false;
     r.endEmitted = r.readable === false;
   }
@@ -364,5 +365,4 @@ module.exports = {
   undestroy,
   errorOrDestroy,
 };
-
 }

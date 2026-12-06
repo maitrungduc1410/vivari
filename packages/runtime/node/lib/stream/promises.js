@@ -1,11 +1,12 @@
-// VENDORED VERBATIM from Node.js v24.18.0 — lib/stream/promises.js
-// Source: https://github.com/nodejs/node/blob/v24.18.0/lib/stream/promises.js
+// VENDORED VERBATIM from Node.js v26.14.0 — lib/stream/promises.js
+// Source: https://github.com/nodejs/node/blob/v26.14.0/lib/stream/promises.js
 // Wrapped as a builtin factory. Runs unmodified over our internalBinding layer (Path B).
 // Do not edit the body.
 export default function (exports, require, module, process, internalBinding, primordials) {
 'use strict';
 
 const {
+  ArrayIsArray,
   ArrayPrototypePop,
   Promise,
 } = primordials;
@@ -16,12 +17,13 @@ const {
   isWebStream,
 } = require('internal/streams/utils');
 
-const { pipelineImpl: pl } = require('internal/streams/pipeline');
+let pl;
 const { finished } = require('internal/streams/end-of-stream');
 
 require('stream');
 
 function pipeline(...streams) {
+  pl ??= require('internal/streams/pipeline').pipelineImpl;
   return new Promise((resolve, reject) => {
     let signal;
     let end;
@@ -33,13 +35,22 @@ function pipeline(...streams) {
       end = options.end;
     }
 
-    pl(streams, (err, value) => {
+    let lastStream = streams[streams.length - 1];
+    if (streams.length === 1 && ArrayIsArray(streams[0])) {
+      lastStream = streams[0][streams[0].length - 1];
+    }
+
+    const stream = pl(streams, (err, value) => {
       if (err) {
         reject(err);
       } else {
         resolve(value);
       }
     }, { signal, end });
+
+    if (typeof lastStream === 'function' && stream.readable) {
+      stream.resume();
+    }
   });
 }
 
@@ -47,5 +58,4 @@ module.exports = {
   finished,
   pipeline,
 };
-
 }

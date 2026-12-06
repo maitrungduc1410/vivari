@@ -29,6 +29,7 @@ import utilTypesFactory from "./internal/util/types.js";
 import utilInspectFactory from "./internal/util/inspect.js";
 import utilDebuglogFactory from "./internal/util/debuglog.js";
 import utilColorsFactory from "./internal/util/colors.js";
+import internalTtyFactory from "./internal/tty.js";
 import utilComparisonsFactory from "./internal/util/comparisons.js";
 import utilDiffFactory from "./internal/util/diff.js";
 import myersDiffFactory from "./internal/assert/myers_diff.js";
@@ -97,6 +98,7 @@ import netFactory from "./lib/net.js";
 import internalNetFactory from "./internal/net.js";
 import streamBaseCommonsFactory from "./internal/stream_base_commons.js";
 import internalAsyncHooksFactory from "./internal/async_hooks.js";
+import alsRunScopeFactory from "./internal/async_local_storage/run_scope.js";
 import internalTimersFactory from "./internal/timers.js";
 import perfObserveFactory from "./internal/perf/observe.js";
 import timersFactory from "./lib/timers.js";
@@ -120,6 +122,35 @@ import httpClientFactory from "./lib/_http_client.js";
 import httpAgentFactory from "./lib/_http_agent.js";
 import internalHttpFactory from "./internal/http.js";
 import freelistFactory from "./internal/freelist.js";
+// Node 26 moved the http implementation from lib/_http_*.js into internal/http/*;
+// the public _http_* ids are one-line re-exports of these.
+import internalHttpAgentFactory from "./internal/http/agent.js";
+import internalHttpClientFactory from "./internal/http/client.js";
+import internalHttpCommonFactory from "./internal/http/common.js";
+import internalHttpIncomingFactory from "./internal/http/incoming.js";
+import internalHttpOutgoingFactory from "./internal/http/outgoing.js";
+import internalHttpServerFactory from "./internal/http/server.js";
+import asyncContextFrameFactory from "./internal/async_context_frame.js";
+import traceEventsFactory from "./internal/trace_events.js";
+import utilDebounceFactory from "./internal/util/debounce.js";
+import utilThrottleFactory from "./internal/util/throttle.js";
+// internal/zip backs zlib's zip-archive API (Node 26). zlib.js requires the
+// index at load time, so all of it is registered; it is pure JS over
+// internalBinding('zlib') / ('buffer').
+import zipFactory from "./internal/zip.js";
+import zipArchiveFactory from "./internal/zip/archive.js";
+import zipBinaryFactory from "./internal/zip/binary.js";
+import zipBufferFactory from "./internal/zip/buffer.js";
+import zipCompressionFactory from "./internal/zip/compression.js";
+import zipConstantsFactory from "./internal/zip/constants.js";
+import zipContentSizeFactory from "./internal/zip/content-size.js";
+import zipDosFactory from "./internal/zip/dos.js";
+import zipEntryFactory from "./internal/zip/entry.js";
+import zipExtraFieldsFactory from "./internal/zip/extra-fields.js";
+import zipFileFactory from "./internal/zip/file.js";
+import zipFsUtilFactory from "./internal/zip/fs-util.js";
+import zipHeaderBuildersFactory from "./internal/zip/header-builders.js";
+import zipHeadersFactory from "./internal/zip/headers.js";
 import httpsFactory from "./lib/https.js";
 import fetchTransportFactory from "./internal/fetch-transport.js";
 import httpEgressFactory from "./internal/http-egress.js";
@@ -155,7 +186,7 @@ import perfHooksFactory from "./lib/perf_hooks.js";
 import v8Factory from "./lib/v8.js";
 import sqliteFactory from "./lib/sqlite.js";
 import vmFactory from "./lib/vm.js";
-import fastUtf8StreamFactory from "./lib/fast-utf8-stream.js";
+import fastUtf8StreamFactory from "./internal/streams/fast-utf8-stream.js";
 import fsDirFactory from "./internal/fs/dir.js";
 import http2Factory from "./lib/http2.js";
 // Bridge so the vendored fs.js `fs.promises` getter (require('internal/fs/promises')
@@ -223,6 +254,7 @@ const FACTORIES = {
   "internal/util/inspect": utilInspectFactory,
   "internal/util/debuglog": utilDebuglogFactory,
   "internal/util/colors": utilColorsFactory,
+  "internal/tty": internalTtyFactory,
   "internal/util/comparisons": utilComparisonsFactory,
   // lib/util.js exposes these through defineLazyProperties, so merely READING
   // util.MIMEType / util.diff (or spreading `util`) used to throw.
@@ -323,6 +355,7 @@ const FACTORIES = {
   "internal/net": internalNetFactory,
   "internal/stream_base_commons": streamBaseCommonsFactory,
   "internal/async_hooks": internalAsyncHooksFactory,
+  "internal/async_local_storage/run_scope": alsRunScopeFactory,
   "internal/timers": internalTimersFactory,
   "internal/perf/observe": perfObserveFactory,
   timers: timersFactory,
@@ -343,6 +376,30 @@ const FACTORIES = {
   _http_agent: httpAgentFactory,
   "internal/http": internalHttpFactory,
   "internal/freelist": freelistFactory,
+  "internal/http/agent": internalHttpAgentFactory,
+  "internal/http/client": internalHttpClientFactory,
+  "internal/http/common": internalHttpCommonFactory,
+  "internal/http/incoming": internalHttpIncomingFactory,
+  "internal/http/outgoing": internalHttpOutgoingFactory,
+  "internal/http/server": internalHttpServerFactory,
+  "internal/async_context_frame": asyncContextFrameFactory,
+  "internal/trace_events": traceEventsFactory,
+  "internal/util/debounce": utilDebounceFactory,
+  "internal/util/throttle": utilThrottleFactory,
+  "internal/zip": zipFactory,
+  "internal/zip/archive": zipArchiveFactory,
+  "internal/zip/binary": zipBinaryFactory,
+  "internal/zip/buffer": zipBufferFactory,
+  "internal/zip/compression": zipCompressionFactory,
+  "internal/zip/constants": zipConstantsFactory,
+  "internal/zip/content-size": zipContentSizeFactory,
+  "internal/zip/dos": zipDosFactory,
+  "internal/zip/entry": zipEntryFactory,
+  "internal/zip/extra-fields": zipExtraFieldsFactory,
+  "internal/zip/file": zipFileFactory,
+  "internal/zip/fs-util": zipFsUtilFactory,
+  "internal/zip/header-builders": zipHeaderBuildersFactory,
+  "internal/zip/headers": zipHeadersFactory,
   https: httpsFactory,
   // The fetch-backed client transport (shared by https and http's egress path)
   // and the router that decides which http requests take it.
@@ -388,9 +445,9 @@ const FACTORIES = {
 const strip = (name) => (name.startsWith("node:") ? name.slice(5) : name);
 
 // Builtins Node serves ONLY under the `node:` scheme. The bare names are ordinary npm
-// packages (`sqlite` is a popular one), so resolving them to the builtin would shadow
+// packages (`sqlite` is a popular one; Node 26 added `ffi`), so resolving them to the builtin would shadow
 // a dependency the project installed. Module.isBuiltin('sqlite') is false on Node too.
-export const PREFIX_ONLY = new Set(["sqlite", "sea", "test", "test/reporters"]);
+export const PREFIX_ONLY = new Set(["sqlite", "sea", "test", "test/reporters", "ffi"]);
 const served = (name) => {
   const id = strip(name);
   if (!Object.prototype.hasOwnProperty.call(FACTORIES, id)) return false;

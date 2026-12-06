@@ -20,6 +20,10 @@ export default function (exports, require, module, process, internalBinding, pri
     markTransferMode() {},
     kClone: Symbol("kClone"),
     kDeserialize: Symbol("kDeserialize"),
+    // Node 26's net.js defines transferable Socket/Server methods under these.
+    // markTransferMode() above is inert, so the platform never calls them.
+    kTransfer: Symbol("kTransfer"),
+    kTransferList: Symbol("kTransferList"),
     setDeserializerCreateObjectFunction() {},
   };
 }

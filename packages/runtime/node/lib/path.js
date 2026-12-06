@@ -1,5 +1,5 @@
-// VENDORED VERBATIM from Node.js v24.18.0 — lib/path.js
-// Source: https://github.com/nodejs/node/blob/v24.18.0/lib/path.js
+// VENDORED VERBATIM from Node.js v26.14.0 — lib/path.js
+// Source: https://github.com/nodejs/node/blob/v26.14.0/lib/path.js
 // Wrapped as a builtin factory (exports, require, module, process, internalBinding, primordials).
 // Do not edit the body; this is Node's real path module running unmodified (Path B proof).
 export default function (exports, require, module, process, internalBinding, primordials) {
@@ -1267,8 +1267,7 @@ const posix = {
       }
 
       resolvedPath = `${path}/${resolvedPath}`;
-      resolvedAbsolute =
-        StringPrototypeCharCodeAt(path, 0) === CHAR_FORWARD_SLASH;
+      resolvedAbsolute = path[0] === '/';
     }
 
     if (!resolvedAbsolute) {
@@ -1301,10 +1300,8 @@ const posix = {
     if (path.length === 0)
       return '.';
 
-    const isAbsolute =
-      StringPrototypeCharCodeAt(path, 0) === CHAR_FORWARD_SLASH;
-    const trailingSeparator =
-      StringPrototypeCharCodeAt(path, path.length - 1) === CHAR_FORWARD_SLASH;
+    const isAbsolute = path[0] === '/';
+    const trailingSeparator = path[path.length - 1] === '/';
 
     // Normalize the path
     path = normalizeString(path, !isAbsolute, '/', isPosixPathSeparator);
@@ -1644,8 +1641,8 @@ const posix = {
 
     // Get non-dir info
     for (; i >= start; --i) {
-      const code = StringPrototypeCharCodeAt(path, i);
-      if (code === CHAR_FORWARD_SLASH) {
+      const char = path[i];
+      if (char === '/') {
         // If we reached a path separator that was not part of a set of path
         // separators at the end of the string, stop now
         if (!matchedSlash) {
@@ -1660,7 +1657,7 @@ const posix = {
         matchedSlash = false;
         end = i + 1;
       }
-      if (code === CHAR_DOT) {
+      if (char === '.') {
         // If this is our first dot, mark it as the start of our extension
         if (startDot === -1)
           startDot = i;

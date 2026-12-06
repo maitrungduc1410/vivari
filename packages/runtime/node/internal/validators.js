@@ -197,7 +197,48 @@ export default function (exports, require, module, process, internalBinding, pri
     return number;
   }
 
+  // Node 26: http's early-hints `Link` value (writeEarlyHints).
+  const linkValueRegExp = /^(?:<[^>\r\n]*>)(?:\s*;\s*[^;"\s]+(?:=(")?[^;"\s]*\1)?)*$/;
+  const LINK_FORMAT = 'must be an array or string of format "</styles.css>; rel=preload; as=style"';
+  function validateLinkHeaderFormat(value, name) {
+    if (typeof value === "undefined" || !linkValueRegExp.test(value)) {
+      throw new ERR_INVALID_ARG_VALUE(name, value, LINK_FORMAT);
+    }
+  }
+  function validateLinkHeaderValue(hints) {
+    if (typeof hints === "string") {
+      validateLinkHeaderFormat(hints, "hints");
+      return hints;
+    }
+    if (Array.isArray(hints)) {
+      for (const link of hints) validateLinkHeaderFormat(link, "hints");
+      return hints.join(", ");
+    }
+    throw new ERR_INVALID_ARG_VALUE("hints", hints, LINK_FORMAT);
+  }
+
+  // Node 26: fs.watch's `ignore` option — a non-empty glob string, a RegExp or a
+  // predicate, or an array of them.
+  function validateIgnoreOptionElement(value, name) {
+    if (typeof value === "string") {
+      if (value.length === 0) throw new ERR_INVALID_ARG_VALUE(name, value, "must be a non-empty string");
+      return;
+    }
+    if (value instanceof RegExp || typeof value === "function") return;
+    throw new ERR_INVALID_ARG_TYPE(name, ["string", "RegExp", "Function"], value);
+  }
+  function validateIgnoreOption(value, name) {
+    if (value == null) return;
+    if (Array.isArray(value)) {
+      for (let i = 0; i < value.length; i++) validateIgnoreOptionElement(value[i], `${name}[${i}]`);
+      return;
+    }
+    validateIgnoreOptionElement(value, name);
+  }
+
   module.exports = {
+    validateLinkHeaderValue,
+    validateIgnoreOption,
     validateString,
     validateNumber,
     validateFiniteNumber,

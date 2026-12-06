@@ -1,5 +1,5 @@
-// VENDORED VERBATIM from Node.js v24.18.0 — lib/internal/readline/utils.js
-// Source: https://github.com/nodejs/node/blob/v24.18.0/lib/internal/readline/utils.js
+// VENDORED VERBATIM from Node.js v26.14.0 — lib/internal/readline/utils.js
+// Source: https://github.com/nodejs/node/blob/v26.14.0/lib/internal/readline/utils.js
 // Wrapped as a builtin factory. Runs unmodified over our primordials.
 // Do not edit the body.
 export default function (exports, require, module, process, internalBinding, primordials) {

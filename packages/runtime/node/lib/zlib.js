@@ -1,5 +1,5 @@
-// VENDORED VERBATIM from Node.js v24.18.0 — lib/zlib.js
-// Source: https://github.com/nodejs/node/blob/v24.18.0/lib/zlib.js
+// VENDORED VERBATIM from Node.js v26.14.0 — lib/zlib.js
+// Source: https://github.com/nodejs/node/blob/v26.14.0/lib/zlib.js
 // Wrapped as a builtin factory (exports, require, module, process, internalBinding, primordials).
 // Do not edit the body; this is Node's real zlib module running unmodified over our
 // internalBinding('zlib') (Rust/Wasm codec). brotli/zstd handles throw (codec is
@@ -31,6 +31,7 @@ export default function (exports, require, module, process, internalBinding, pri
 const {
   ArrayBuffer,
   MathMax,
+  MathMin,
   NumberIsNaN,
   ObjectDefineProperties,
   ObjectDefineProperty,
@@ -38,8 +39,12 @@ const {
   ObjectFreeze,
   ObjectKeys,
   ObjectSetPrototypeOf,
+  ReflectApply,
+  SafeMap,
   Symbol,
+  SymbolHasInstance,
   Uint32Array,
+  Uint8Array,
 } = primordials;
 
 const {
@@ -55,7 +60,9 @@ const {
 } = require('internal/errors');
 const { Transform, finished } = require('stream');
 const {
+  assignFunctionName,
   deprecateInstantiation,
+  emitExperimentalWarning,
 } = require('internal/util');
 const {
   isArrayBufferView,
@@ -63,7 +70,7 @@ const {
   isUint8Array,
 } = require('internal/util/types');
 const binding = internalBinding('zlib');
-const { crc32: crc32Native } = binding;
+const { crc32: crc32Native, crc32c: crc32cNative } = binding;
 const assert = require('internal/assert');
 const {
   Buffer,
@@ -72,14 +79,26 @@ const {
 const { owner_symbol } = require('internal/async_hooks').symbols;
 const {
   checkRangesOrGetDefault,
+  validateBoolean,
   validateFunction,
   validateUint32,
   validateFiniteNumber,
 } = require('internal/validators');
 const { FastBuffer } = require('internal/buffer');
+const {
+  ZipEntry,
+  ZipFile,
+  ZipBuffer,
+  createZipArchive,
+  createZipArchiveSync,
+  zipFiles,
+  getMaxZipContentSize,
+  setMaxZipContentSize,
+} = require('internal/zip');
 
 const kFlushFlag = Symbol('kFlushFlag');
 const kError = Symbol('kError');
+const kBufferResult = Symbol('kBufferResult');
 
 const constants = internalBinding('constants').zlib;
 const {
@@ -117,7 +136,7 @@ for (const ckey of ObjectKeys(codes)) {
   codes[codes[ckey]] = ckey;
 }
 
-function zlibBuffer(engine, buffer, callback) {
+function zlibBuffer(engine, buffer, callback, finishInOneWrite) {
   validateFunction(callback, 'callback');
   // Streams do not support non-Uint8Array ArrayBufferViews yet. Convert it to a
   // Buffer without copying.
@@ -129,24 +148,60 @@ function zlibBuffer(engine, buffer, callback) {
   engine.buffers = null;
   engine.nread = 0;
   engine.cb = callback;
-  engine.on('data', zlibBufferOnData);
   engine.on('error', zlibBufferOnError);
+
+  // The whole input is known up front. Unless the engine is handed to the
+  // caller (`info`) or a custom flush is requested, process it with the finish
+  // flush directly, like the synchronous methods do. This takes one threadpool
+  // round trip instead of a write followed by a separate final flush, and skips
+  // the stream machinery.
+  if (finishInOneWrite && !engine._info &&
+      engine._defaultFlushFlag === FLUSH_BOUND[engine._flushBoundIdx][0]) {
+    if (typeof buffer === 'string') {
+      // Encode strings like Writable#write() does.
+      buffer = Buffer.from(buffer, engine._writableState.defaultEncoding);
+    }
+    if (isUint8Array(buffer)) {
+      engine[kBufferResult] = true;
+      processChunk(engine, buffer, engine._finishFlushFlag,
+                   zlibBufferOnWriteDone);
+      return;
+    }
+  }
+
+  engine.on('data', zlibBufferOnData);
   engine.on('end', zlibBufferOnEnd);
   engine.end(buffer);
 }
 
-function zlibBufferOnData(chunk) {
-  if (!this.buffers) {
-    this.buffers = [chunk];
+function zlibBufferAddChunk(engine, chunk) {
+  if (!engine.buffers) {
+    engine.buffers = [chunk];
   } else {
-    this.buffers.push(chunk);
+    engine.buffers.push(chunk);
   }
-  this.nread += chunk.length;
-  if (this.nread > this._maxOutputLength) {
-    this.close();
-    this.removeAllListeners('end');
-    this.cb(new ERR_BUFFER_TOO_LARGE(this._maxOutputLength));
+  engine.nread += chunk.length;
+  if (engine.nread > engine._maxOutputLength) {
+    engine.close();
+    engine.removeAllListeners('end');
+    engine.cb(new ERR_BUFFER_TOO_LARGE(engine._maxOutputLength));
   }
+}
+
+function zlibBufferOnData(chunk) {
+  zlibBufferAddChunk(this, chunk);
+}
+
+// Only the concatenated output of a one-shot call is observable, so its output
+// buffer can double in size whenever it fills up, and large results take far
+// fewer threadpool round trips. It never grows past what is needed to detect
+// that maxOutputLength was exceeded.
+const kMaxBufferResultChunkSize = 1024 * 1024;
+function zlibBufferGrowChunkSize(engine) {
+  const size = MathMin(engine._chunkSize * 2, kMaxBufferResultChunkSize,
+                       engine._maxOutputLength - engine.nread + 1);
+  if (size > engine._chunkSize)
+    engine._chunkSize = size;
 }
 
 function zlibBufferOnError(err) {
@@ -154,51 +209,154 @@ function zlibBufferOnError(err) {
   this.cb(err);
 }
 
-function zlibBufferOnEnd() {
+function zlibBufferFinish(engine) {
   let buf;
-  if (this.nread === 0) {
+  if (engine.nread === 0) {
     buf = new FastBuffer();
   } else {
-    const bufs = this.buffers;
-    buf = (bufs.length === 1 ? bufs[0] : Buffer.concat(bufs, this.nread));
+    const bufs = engine.buffers;
+    buf = (bufs.length === 1 ? bufs[0] : Buffer.concat(bufs, engine.nread));
   }
-  this.close();
-  if (this._info)
-    this.cb(null, { buffer: buf, engine: this });
+  engine.close();
+  if (engine._info)
+    engine.cb(null, { buffer: buf, engine });
   else
-    this.cb(null, buf);
+    engine.cb(null, buf);
+}
+
+function zlibBufferOnEnd() {
+  zlibBufferFinish(this);
+}
+
+// Called by processCallback(), with the handle as `this`, once the whole input
+// has been processed. Errors have already been reported to the callback, either
+// through the 'error' event or by zlibBufferAddChunk().
+function zlibBufferOnWriteDone(err) {
+  const engine = this[owner_symbol];
+  if (err === undefined && !engine.destroyed)
+    zlibBufferFinish(engine);
+}
+
+function toSyncInput(buffer) {
+  if (typeof buffer === 'string') {
+    return Buffer.from(buffer);
+  }
+  if (!isArrayBufferView(buffer)) {
+    if (isAnyArrayBuffer(buffer)) {
+      return Buffer.from(buffer);
+    }
+    throw new ERR_INVALID_ARG_TYPE(
+      'buffer',
+      ['string', 'Buffer', 'TypedArray', 'DataView', 'ArrayBuffer'],
+      buffer,
+    );
+  }
+  return buffer;
 }
 
 function zlibBufferSync(engine, buffer) {
-  if (typeof buffer === 'string') {
-    buffer = Buffer.from(buffer);
-  } else if (!isArrayBufferView(buffer)) {
-    if (isAnyArrayBuffer(buffer)) {
-      buffer = Buffer.from(buffer);
-    } else {
-      throw new ERR_INVALID_ARG_TYPE(
-        'buffer',
-        ['string', 'Buffer', 'TypedArray', 'DataView', 'ArrayBuffer'],
-        buffer,
-      );
-    }
-  }
+  buffer = toSyncInput(buffer);
   buffer = processChunkSync(engine, buffer, engine._finishFlushFlag);
   if (engine._info)
     return { buffer, engine };
   return buffer;
 }
 
+function zlibError(message, errno, code) {
+  if (code === 'ERR_TRAILING_JUNK_AFTER_STREAM_END') {
+    return new ERR_TRAILING_JUNK_AFTER_STREAM_END();
+  }
+  const error = genericNodeError(message, { errno, code });
+  error.errno = errno;
+  error.code = code;
+  return error;
+}
+
 function zlibOnError(message, errno, code) {
   const self = this[owner_symbol];
   // There is no way to cleanly recover.
   // Continuing only obscures problems.
-
-  const error = genericNodeError(message, { errno, code });
-  error.errno = errno;
-  error.code = code;
+  const error = zlibError(message, errno, code);
   self.destroy(error);
   self[kError] = error;
+}
+
+// Without options, a synchronous convenience call (zlib.inflateSync(buffer),
+// ...) uses the defaults and its engine is never exposed, so it drives a
+// native handle directly instead of constructing a Transform stream. It also
+// decompresses into a scratch buffer kept between calls and copies the result
+// out, instead of allocating a whole output chunk per call.
+let syncScratchBuffer;
+
+function zlibSyncOnError(message, errno, code) {
+  this[kError] = zlibError(message, errno, code);
+}
+
+function zlibBufferSyncWithDefaults(ctor, buffer) {
+  const chunk = toSyncInput(buffer);
+  const mode = kEngineModes.get(ctor);
+  const writeState = new Uint32Array(2);
+  const handle = createDefaultHandle(mode, writeState);
+  handle.onerror = zlibSyncOnError;
+  // Take the scratch buffer, so that a nested call (e.g. from an async hook)
+  // allocates its own.
+  const scratch = syncScratchBuffer ?? Buffer.allocUnsafeSlow(Z_DEFAULT_CHUNK);
+  syncScratchBuffer = undefined;
+  try {
+    return processSyncWithDefaults(handle, writeState, chunk,
+                                   defaultFinishFlush(mode), scratch);
+  } finally {
+    handle.close();
+    syncScratchBuffer = scratch;
+  }
+}
+
+// Same as processChunkSync() for an engine created without options.
+function processSyncWithDefaults(handle, writeState, chunk, flushFlag,
+                                 scratch) {
+  const chunkSize = Z_DEFAULT_CHUNK;
+  let out = scratch;
+  let inOff = 0;
+  let availIn = chunk.byteLength;
+  let buffers = null;
+  let nread = 0;
+
+  while (true) {
+    handle.writeSync(flushFlag, chunk, inOff, availIn, out, 0, chunkSize);
+    if (handle[kError] !== undefined)
+      throw handle[kError];
+
+    const availOutAfter = writeState[0];
+    const availInAfter = writeState[1];
+    const have = chunkSize - availOutAfter;
+    if (have > 0) {
+      nread += have;
+      if (nread > kMaxLength)
+        throw new ERR_BUFFER_TOO_LARGE(kMaxLength);
+      if (out !== scratch) {
+        buffers.push(out.subarray(0, have));
+      } else if (availOutAfter === 0) {
+        buffers = [out];
+      }
+    }
+    if (availOutAfter !== 0)
+      break;
+
+    // The output buffer is full. Continue with the rest of the input.
+    inOff += availIn - availInAfter;
+    availIn = availInAfter;
+    out = Buffer.allocUnsafe(chunkSize);
+  }
+
+  if (nread === 0)
+    return new FastBuffer();
+  if (buffers === null) {
+    // All of the output is in the scratch buffer.
+    const result = Buffer.allocUnsafe(nread);
+    scratch.copy(result, 0, 0, nread);
+    return result;
+  }
+  return Buffer.concat(buffers, nread);
 }
 
 const FLUSH_BOUND = [
@@ -253,11 +411,20 @@ function ZlibBase(opts, mode, handle, { flush, finishFlush, fullFlush }) {
       opts.maxOutputLength, 'options.maxOutputLength',
       1, kMaxLength, kMaxLength);
 
-    if (opts.encoding || opts.objectMode || opts.writableObjectMode) {
+    if (opts.rejectGarbageAfterEnd !== undefined) {
+      validateBoolean(
+        opts.rejectGarbageAfterEnd,
+        'options.rejectGarbageAfterEnd',
+      );
+    }
+
+    if (opts.encoding || opts.objectMode || opts.writableObjectMode ||
+          opts.decodeStrings === false) {
       opts = { ...opts };
       opts.encoding = null;
       opts.objectMode = false;
       opts.writableObjectMode = false;
+      opts.decodeStrings = true;
     }
   }
 
@@ -275,6 +442,7 @@ function ZlibBase(opts, mode, handle, { flush, finishFlush, fullFlush }) {
   this._defaultFlushFlag = flush;
   this._finishFlushFlag = finishFlush;
   this._defaultFullFlushFlag = fullFlush;
+  this._flushBoundIdx = flushBoundIdx;
   this._info = opts?.info;
   this._maxOutputLength = maxOutputLength;
 
@@ -355,6 +523,11 @@ ZlibBase.prototype.flush = function(kind, callback) {
     callback = kind;
     kind = this._defaultFullFlushFlag;
   }
+
+  kind = checkRangesOrGetDefault(
+    kind, 'kind',
+    FLUSH_BOUND[this._flushBoundIdx][0], FLUSH_BOUND[this._flushBoundIdx][1],
+    this._defaultFullFlushFlag);
 
   if (this.writableFinished) {
     if (callback)
@@ -479,6 +652,11 @@ function processChunkSync(self, chunk, flushFlag) {
     }
   }
 
+  if (availInAfter > 0 && self._rejectGarbageAfterEnd) {
+    _close(self);
+    throw new ERR_TRAILING_JUNK_AFTER_STREAM_END();
+  }
+
   self.bytesWritten = inputRead;
   _close(self);
 
@@ -533,7 +711,10 @@ function processCallback() {
   if (have > 0) {
     const out = self._outBuffer.slice(self._outOffset, self._outOffset + have);
     self._outOffset += have;
-    streamBufferIsFull = !self.push(out);
+    if (self[kBufferResult] === true)
+      zlibBufferAddChunk(self, out);
+    else
+      streamBufferIsFull = !self.push(out);
   } else {
     assert(have === 0, 'have should not go down');
   }
@@ -545,6 +726,8 @@ function processCallback() {
 
   // Exhausted the output buffer, or used all the input create a new one.
   if (availOutAfter === 0 || self._outOffset >= self._chunkSize) {
+    if (availOutAfter === 0 && self[kBufferResult] === true)
+      zlibBufferGrowChunkSize(self);
     handle.availOutBefore = self._chunkSize;
     self._outOffset = 0;
     self._outBuffer = Buffer.allocUnsafe(self._chunkSize);
@@ -599,7 +782,8 @@ function processCallback() {
       return;
     }
 
-    self.push(null);
+    if (self[kBufferResult] !== true)
+      self.push(null);
   }
 
   // Finished with the chunk.
@@ -685,7 +869,8 @@ function Zlib(opts, mode) {
               strategy,
               this._writeState,
               processCallback,
-              dictionary);
+              dictionary,
+              opts?.rejectGarbageAfterEnd === true);
 
   ZlibBase.call(this, opts, mode, handle, zlibDefaultOpts);
 
@@ -700,14 +885,16 @@ ObjectSetPrototypeOf(Zlib, ZlibBase);
 // before adjusting the parameters. In particular, the call to the native
 // `params()` function should not happen while a write is currently in progress
 // on the threadpool.
-function paramsAfterFlushCallback(level, strategy, callback) {
-  assert(this._handle, 'zlib binding closed');
-  this._handle.params(level, strategy);
-  if (!this.destroyed) {
-    this._level = level;
-    this._strategy = strategy;
-    if (callback) callback();
+function paramsAfterFlushCallback(level, strategy, callback, err) {
+  if (err || this.destroyed || !this._handle) {
+    if (callback) callback(err);
+    return;
   }
+
+  this._handle.params(level, strategy);
+  this._level = level;
+  this._strategy = strategy;
+  if (callback) callback();
 }
 
 Zlib.prototype.params = function params(level, strategy, callback) {
@@ -790,9 +977,12 @@ function Unzip(opts) {
 ObjectSetPrototypeOf(Unzip.prototype, Zlib.prototype);
 ObjectSetPrototypeOf(Unzip, Zlib);
 
-function createConvenienceMethod(ctor, sync) {
+function createConvenienceMethod(ctor, sync, prepareOpts,
+                                 finishInOneWrite = true) {
   if (sync) {
     return function syncBufferWrapper(buffer, opts) {
+      if (opts === undefined)
+        return zlibBufferSyncWithDefaults(ctor, buffer);
       return zlibBufferSync(new ctor(opts), buffer);
     };
   }
@@ -801,8 +991,36 @@ function createConvenienceMethod(ctor, sync) {
       callback = opts;
       opts = {};
     }
-    return zlibBuffer(new ctor(opts), buffer, callback);
+    if (prepareOpts !== undefined) {
+      opts = prepareOpts(buffer, opts);
+    }
+    return zlibBuffer(new ctor(opts), buffer, callback, finishInOneWrite);
   };
+}
+
+// zstdCompress() writes the input and ends the frame in separate calls, so
+// unlike zstdCompressSync() zstd cannot infer the input size and sizes its
+// tables for an unbounded stream. Pledge the size, which is known up front.
+function withPledgedSrcSize(buffer, opts) {
+  if (opts?.pledgedSrcSize !== undefined) {
+    return opts;
+  }
+  let pledgedSrcSize;
+  if (typeof buffer === 'string') {
+    // The stream encodes strings with defaultEncoding, so only a UTF-8 length
+    // is known to match what gets written.
+    const encoding = opts?.defaultEncoding;
+    if (encoding != null && encoding !== 'utf8' && encoding !== 'utf-8') {
+      return opts;
+    }
+    pledgedSrcSize = Buffer.byteLength(buffer);
+  } else if (isArrayBufferView(buffer) || isAnyArrayBuffer(buffer)) {
+    pledgedSrcSize = buffer.byteLength;
+  } else {
+    // Leave invalid input to the existing validation.
+    return opts;
+  }
+  return { __proto__: null, ...opts, pledgedSrcSize };
 }
 
 const kMaxBrotliParam = MathMax(
@@ -912,10 +1130,23 @@ class Zstd extends ZlibBase {
       });
     }
 
+    let dictionary = opts?.dictionary;
+    if (dictionary !== undefined && !isArrayBufferView(dictionary)) {
+      if (isAnyArrayBuffer(dictionary)) {
+        dictionary = new Uint8Array(dictionary);
+      } else {
+        throw new ERR_INVALID_ARG_TYPE(
+          'options.dictionary',
+          ['Buffer', 'TypedArray', 'DataView', 'ArrayBuffer'],
+          dictionary,
+        );
+      }
+    }
+
     const handle = mode === ZSTD_COMPRESS ?
       new binding.ZstdCompress() : new binding.ZstdDecompress();
 
-    const pledgedSrcSize = opts?.pledgedSrcSize ?? undefined;
+    const pledgedSrcSize = opts?.pledgedSrcSize;
 
     const writeState = new Uint32Array(2);
 
@@ -924,7 +1155,8 @@ class Zstd extends ZlibBase {
       pledgedSrcSize,
       writeState,
       processCallback,
-      opts?.dictionary && isArrayBufferView(opts.dictionary) ? opts.dictionary : undefined,
+      dictionary,
+      opts?.rejectGarbageAfterEnd === true,
     );
 
     super(opts, mode, handle, zstdDefaultOpts);
@@ -960,15 +1192,126 @@ class ZstdDecompress extends Zstd {
   }
 }
 
+const kEngineModes = new SafeMap([
+  [Deflate, DEFLATE],
+  [Inflate, INFLATE],
+  [Gzip, GZIP],
+  [Gunzip, GUNZIP],
+  [DeflateRaw, DEFLATERAW],
+  [InflateRaw, INFLATERAW],
+  [Unzip, UNZIP],
+  [BrotliCompress, BROTLI_ENCODE],
+  [BrotliDecompress, BROTLI_DECODE],
+  [ZstdCompress, ZSTD_COMPRESS],
+  [ZstdDecompress, ZSTD_DECOMPRESS],
+]);
+
+// Creates the native handle that the engine for `mode` creates when its
+// constructor gets no options.
+function createDefaultHandle(mode, writeState) {
+  let handle;
+  switch (mode) {
+    case BROTLI_ENCODE:
+    case BROTLI_DECODE:
+      handle = mode === BROTLI_DECODE ?
+        new binding.BrotliDecoder(mode) : new binding.BrotliEncoder(mode);
+      brotliInitParamsArray.fill(-1);
+      handle.init(brotliInitParamsArray, writeState, processCallback, undefined);
+      return handle;
+    case ZSTD_COMPRESS:
+      zstdInitCParamsArray.fill(-1);
+      handle = new binding.ZstdCompress();
+      handle.init(zstdInitCParamsArray, undefined, writeState, processCallback,
+                  undefined, false);
+      return handle;
+    case ZSTD_DECOMPRESS:
+      zstdInitDParamsArray.fill(-1);
+      handle = new binding.ZstdDecompress();
+      handle.init(zstdInitDParamsArray, undefined, writeState, processCallback,
+                  undefined, false);
+      return handle;
+    default:
+      handle = new binding.Zlib(mode);
+      handle.init(Z_DEFAULT_WINDOWBITS, Z_DEFAULT_COMPRESSION,
+                  Z_DEFAULT_MEMLEVEL, Z_DEFAULT_STRATEGY, writeState,
+                  processCallback, undefined, false);
+      return handle;
+  }
+}
+
+function defaultFinishFlush(mode) {
+  if (mode === BROTLI_ENCODE || mode === BROTLI_DECODE)
+    return brotliDefaultOpts.finishFlush;
+  if (mode === ZSTD_COMPRESS || mode === ZSTD_DECOMPRESS)
+    return zstdDefaultOpts.finishFlush;
+  return zlibDefaultOpts.finishFlush;
+}
+
 function createProperty(ctor) {
   return {
     __proto__: null,
     configurable: true,
     enumerable: true,
-    value: function(options) {
+    value: assignFunctionName(`create${ctor.name}`, function(options) {
       return new ctor(options);
-    },
+    }),
   };
+}
+
+// ZIP archive support is experimental. The warning fires when the API is
+// *used*, not when node:zlib is imported: the ESM facade reads every export to
+// build its bindings (see BuiltinModule.syncExports), so warning on property
+// access would fire on a bare `import 'node:zlib'`. Each public class is a thin
+// subclass whose factory methods (and, for ZipBuffer, its constructor) warn;
+// each function is a warn-on-call wrapper. A `[Symbol.hasInstance]` override
+// keeps `instanceof` matching instances produced by the internal (unwrapped)
+// implementation. The rest of node:zlib is stable and never warns.
+function emitZipExperimentalWarning() {
+  emitExperimentalWarning('The zlib ZIP archive API');
+}
+
+function experimentalZipFunction(fn, thisArg) {
+  return function(...args) {
+    emitZipExperimentalWarning();
+    return ReflectApply(fn, thisArg, args);
+  };
+}
+
+function experimentalZipProperty(value) {
+  return { __proto__: null, configurable: true, enumerable: true, value };
+}
+
+// Thin subclasses that gate *use* of the experimental ZIP API behind the
+// warning while leaving `instanceof` (and the public class name) intact.
+class ExperimentalZipEntry extends ZipEntry {
+  static [SymbolHasInstance](instance) { return instance instanceof ZipEntry; }
+}
+
+class ExperimentalZipFile extends ZipFile {
+  static [SymbolHasInstance](instance) { return instance instanceof ZipFile; }
+}
+
+class ExperimentalZipBuffer extends ZipBuffer {
+  static [SymbolHasInstance](instance) { return instance instanceof ZipBuffer; }
+  constructor(buffer) { emitZipExperimentalWarning(); super(buffer); }
+}
+
+// Shadow each public factory with a warn-on-call wrapper, and restore the
+// public class name that subclassing changed.
+for (const { 0: Wrapper, 1: Raw, 2: factories } of [
+  [ExperimentalZipEntry, ZipEntry, ['read', 'create', 'createSync', 'createStream', 'createSymlink']],
+  [ExperimentalZipFile, ZipFile, ['open', 'openSync']],
+  [ExperimentalZipBuffer, ZipBuffer, []],
+]) {
+  for (const name of factories) {
+    ObjectDefineProperty(Wrapper, name, {
+      __proto__: null,
+      configurable: true,
+      writable: true,
+      value: experimentalZipFunction(Raw[name], Raw),
+    });
+  }
+  ObjectDefineProperty(Wrapper, 'name', { __proto__: null, value: Raw.name });
 }
 
 function crc32(data, value = 0) {
@@ -976,7 +1319,19 @@ function crc32(data, value = 0) {
     throw new ERR_INVALID_ARG_TYPE('data', ['Buffer', 'TypedArray', 'DataView', 'string'], data);
   }
   validateUint32(value, 'value');
+  // Coerce -0 to +0.
+  value += 0;
   return crc32Native(data, value);
+}
+
+function crc32c(data, value = 0) {
+  if (typeof data !== 'string' && !isArrayBufferView(data)) {
+    throw new ERR_INVALID_ARG_TYPE('data', ['Buffer', 'TypedArray', 'DataView', 'string'], data);
+  }
+  validateUint32(value, 'value');
+  // Coerce -0 to +0.
+  value += 0;
+  return crc32cNative(data, value);
 }
 
 // Legacy alias on the C++ wrapper object. This is not public API, so we may
@@ -989,6 +1344,7 @@ ObjectDefineProperty(binding.Zlib.prototype, 'jsref', {
 
 module.exports = {
   crc32,
+  crc32c,
   Deflate,
   Inflate,
   Gzip,
@@ -1021,7 +1377,11 @@ module.exports = {
   brotliCompressSync: createConvenienceMethod(BrotliCompress, true),
   brotliDecompress: createConvenienceMethod(BrotliDecompress, false),
   brotliDecompressSync: createConvenienceMethod(BrotliDecompress, true),
-  zstdCompress: createConvenienceMethod(ZstdCompress, false),
+  // A zstd frame written by a single ZSTD_e_end call can be a few bytes larger
+  // than one written by ZSTD_e_continue followed by ZSTD_e_end, so
+  // zstdCompress() keeps writing the input and ending the frame separately.
+  zstdCompress: createConvenienceMethod(ZstdCompress, false, withPledgedSrcSize,
+                                        false),
   zstdCompressSync: createConvenienceMethod(ZstdCompress, true),
   zstdDecompress: createConvenienceMethod(ZstdDecompress, false),
   zstdDecompressSync: createConvenienceMethod(ZstdDecompress, true),
@@ -1051,6 +1411,16 @@ ObjectDefineProperties(module.exports, {
     writable: false,
     value: ObjectFreeze(codes),
   },
+
+  // ZIP archive support (experimental).
+  ZipEntry: experimentalZipProperty(ExperimentalZipEntry),
+  ZipFile: experimentalZipProperty(ExperimentalZipFile),
+  ZipBuffer: experimentalZipProperty(ExperimentalZipBuffer),
+  createZipArchive: experimentalZipProperty(experimentalZipFunction(createZipArchive)),
+  createZipArchiveSync: experimentalZipProperty(experimentalZipFunction(createZipArchiveSync)),
+  zipFiles: experimentalZipProperty(experimentalZipFunction(zipFiles)),
+  getMaxZipContentSize: experimentalZipProperty(experimentalZipFunction(getMaxZipContentSize)),
+  setMaxZipContentSize: experimentalZipProperty(experimentalZipFunction(setMaxZipContentSize)),
 });
 
 // These should be considered deprecated
@@ -1064,5 +1434,4 @@ for (const { 0: key, 1: value } of ObjectEntries(constants)) {
     writable: false,
   });
 }
-
 }

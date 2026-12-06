@@ -1,31 +1,35 @@
-// VENDORED VERBATIM from Node.js v24.18.0 — lib/internal/freelist.js
-// Source: https://github.com/nodejs/node/blob/v24.18.0/lib/internal/freelist.js
+// VENDORED VERBATIM from Node.js v26.14.0 — lib/internal/freelist.js
+// Source: https://github.com/nodejs/node/blob/v26.14.0/lib/internal/freelist.js
 // Wrapped as a builtin factory. Object pool used by _http_common's parser cache.
 export default function (exports, require, module, process, internalBinding, primordials) {
-  "use strict";
+'use strict';
 
-  const { ReflectApply } = primordials;
+const {
+  ReflectApply,
+} = primordials;
 
-  class FreeList {
-    constructor(name, max, ctor) {
-      this.name = name;
-      this.ctor = ctor;
-      this.max = max;
-      this.list = [];
-    }
-
-    alloc() {
-      return this.list.length > 0 ? this.list.pop() : ReflectApply(this.ctor, this, arguments);
-    }
-
-    free(obj) {
-      if (this.list.length < this.max) {
-        this.list.push(obj);
-        return true;
-      }
-      return false;
-    }
+class FreeList {
+  constructor(name, max, ctor) {
+    this.name = name;
+    this.ctor = ctor;
+    this.max = max;
+    this.list = [];
   }
 
-  module.exports = FreeList;
+  alloc() {
+    return this.list.length > 0 ?
+      this.list.pop() :
+      ReflectApply(this.ctor, this, arguments);
+  }
+
+  free(obj) {
+    if (this.list.length < this.max) {
+      this.list.push(obj);
+      return true;
+    }
+    return false;
+  }
+}
+
+module.exports = FreeList;
 }

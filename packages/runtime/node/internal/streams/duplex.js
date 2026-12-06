@@ -1,5 +1,5 @@
-// VENDORED VERBATIM from Node.js v24.18.0 — lib/internal/streams/duplex.js
-// Source: https://github.com/nodejs/node/blob/v24.18.0/lib/internal/streams/duplex.js
+// VENDORED VERBATIM from Node.js v26.14.0 — lib/internal/streams/duplex.js
+// Source: https://github.com/nodejs/node/blob/v26.14.0/lib/internal/streams/duplex.js
 // Wrapped as a builtin factory. Runs unmodified over our internalBinding layer (Path B).
 // Do not edit the body.
 export default function (exports, require, module, process, internalBinding, primordials) {
@@ -51,15 +51,14 @@ const {
 const destroyImpl = require('internal/streams/destroy');
 const { kOnConstructed } = require('internal/streams/utils');
 
-ObjectSetPrototypeOf(Duplex.prototype, Readable.prototype);
-ObjectSetPrototypeOf(Duplex, Readable);
-
 {
   const keys = ObjectKeys(Writable.prototype);
   // Allow the keys array to be GC'ed.
   for (let i = 0; i < keys.length; i++) {
     const method = keys[i];
-    Duplex.prototype[method] ||= Writable.prototype[method];
+    if (!Readable.prototype[method]) {
+      Duplex.prototype[method] = Writable.prototype[method];
+    }
   }
 }
 
@@ -207,4 +206,8 @@ Duplex.from = function(body) {
   return duplexify(body, 'body');
 };
 
+// Define own methods before inheriting from constructors or prototypes that
+// user code may have frozen before this module was loaded.
+ObjectSetPrototypeOf(Duplex.prototype, Readable.prototype);
+ObjectSetPrototypeOf(Duplex, Readable);
 }

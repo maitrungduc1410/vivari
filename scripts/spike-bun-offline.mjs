@@ -1587,9 +1587,10 @@ console.log('== Bun.color(…, "ansi") depth detection ==');
 {
   // Bun's "ansi" format detects stdout's colour depth from the environment and
   // returns "" when there is no colour support. Vivari's terminal is virtual, so
-  // what this claims is a deliberate policy: reuse the precedence already in
-  // node/internal/util/colors.js, the hook util.styleText consults, so the two
-  // cannot disagree about whether colour is on.
+  // what this claims is a deliberate policy: Bun's own precedence, checked against
+  // bun 1.3.14. It agrees with node:util's (Node 26's internal/tty) except when
+  // NO_COLOR and FORCE_COLOR are both set, where Bun keeps NO_COLOR and Node 26
+  // keeps FORCE_COLOR.
   const ansi = (env, stdout) => bunWith(env, stdout).color("red", "ansi");
   const RED16M = "\u001b[38;2;255;0;0m";
 
@@ -1601,14 +1602,14 @@ console.log('== Bun.color(…, "ansi") depth detection ==');
   ok(ansi({ TERM: "xterm-256color", FORCE_COLOR: "3" }, { isTTY: false }) === RED16M, "the Studio kernel env (FORCE_COLOR=3) claims 24-bit colour");
   ok(ansi({ FORCE_COLOR: "1" }, {}) === "\u001b[91m", "FORCE_COLOR=1 selects the 16-colour depth");
   ok(ansi({ FORCE_COLOR: "2" }, {}) === "\u001b[38;5;196m", "FORCE_COLOR=2 selects the 256-colour depth");
-  ok(ansi({ FORCE_COLOR: "" }, {}) === RED16M, "FORCE_COLOR= (empty) is on, as in colors.js");
+  ok(ansi({ FORCE_COLOR: "" }, {}) === RED16M, "FORCE_COLOR= (empty) is on, as in internal/tty");
 
   // Off switches, in precedence order. NO_COLOR must beat FORCE_COLOR.
   ok(ansi({ FORCE_COLOR: "0" }, { isTTY: true }) === "", "FORCE_COLOR=0 forces colour off even on a TTY");
-  ok(ansi({ NO_COLOR: "1", FORCE_COLOR: "3" }, { isTTY: true }) === "", "NO_COLOR wins over FORCE_COLOR");
+  ok(ansi({ NO_COLOR: "1", FORCE_COLOR: "3" }, { isTTY: true }) === "", "NO_COLOR wins over FORCE_COLOR (Bun's order, not Node 26's)");
   ok(ansi({ NODE_DISABLE_COLORS: "1" }, { isTTY: true }) === "", "NODE_DISABLE_COLORS forces colour off");
   ok(ansi({ TERM: "dumb" }, { isTTY: true }) === "", "TERM=dumb forces colour off");
-  ok(ansi({ FORCE_COLOR: "nonsense" }, { isTTY: true }) === "", "an unrecognised FORCE_COLOR is off, exactly as colors.js treats it");
+  ok(ansi({ FORCE_COLOR: "nonsense" }, { isTTY: true }) === "", "an unrecognised FORCE_COLOR is off, exactly as internal/tty treats it");
 
   // With nothing forced, follow the stream and then COLORTERM/TERM for the depth.
   ok(ansi({ COLORTERM: "truecolor" }, { isTTY: true }) === RED16M, "a TTY with COLORTERM=truecolor gets 24-bit");

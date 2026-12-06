@@ -13,6 +13,17 @@ export default function (exports, require, module, process, internalBinding, pri
     "--throw-deprecation": false,
     "--no-deprecation": false,
     "--trace-deprecation": false,
+    // Node 26 defaults this ON and keeps AsyncLocalStorage in V8's continuation-
+    // preserved embedder data. The runtime tracks async context itself
+    // (internal/async_hooks over the host's PromiseHook, or the sync-scope
+    // polyfill), so the frame machinery stays in its inactive form here.
+    "--async-context-frame": false,
+    // Readable.prototype[Stream.toAsyncStreamable] and the internal/streams/iter
+    // tree are behind this flag in Node 26; the tree is not vendored.
+    "--experimental-stream-iter": false,
+    // Node 24+ http agents can read HTTP_PROXY/NO_PROXY under this flag. Egress
+    // here goes through the Fetcher Worker, never a proxy agent.
+    "--use-env-proxy": false,
   };
 
   function getOptionValue(name) {

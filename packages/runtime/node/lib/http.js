@@ -1,5 +1,5 @@
-// VENDORED VERBATIM from Node.js v24.18.0 — lib/http.js
-// Source: https://github.com/nodejs/node/blob/v24.18.0/lib/http.js
+// VENDORED VERBATIM from Node.js v26.14.0 — lib/http.js
+// Source: https://github.com/nodejs/node/blob/v26.14.0/lib/http.js
 // Wrapped as a builtin factory. Runs unmodified over our internalBinding layer (Path B).
 // Do not edit the body.
 export default function (exports, require, module, process, internalBinding, primordials) {
@@ -28,6 +28,7 @@ export default function (exports, require, module, process, internalBinding, pri
 
 const {
   ObjectDefineProperty,
+  Uint8Array,
 } = primordials;
 
 const { validateInteger, validateObject } = require('internal/validators');
@@ -35,8 +36,20 @@ const httpAgent = require('_http_agent');
 const { ClientRequest } = require('_http_client');
 const { methods, parsers } = require('_http_common');
 const { IncomingMessage } = require('_http_incoming');
-const { ERR_PROXY_INVALID_CONFIG } = require('internal/errors').codes;
 const {
+  ERR_INVALID_ARG_TYPE,
+  ERR_INVALID_ARG_VALUE,
+  ERR_OUT_OF_RANGE,
+  ERR_PROXY_INVALID_CONFIG,
+} = require('internal/errors').codes;
+const {
+  isArrayBufferView,
+  isUint8Array,
+} = require('internal/util/types');
+const { mask: bindingMask } = internalBinding('buffer');
+const {
+  isValidHeaderName,
+  isValidHeaderValue,
   validateHeaderName,
   validateHeaderValue,
   OutgoingMessage,
@@ -50,6 +63,7 @@ const {
 const {
   parseProxyUrl,
   getGlobalAgent,
+  redactProxyUrl,
 } = require('internal/http');
 const { URL } = require('internal/url');
 let maxHeaderSize;
@@ -145,10 +159,10 @@ function setGlobalProxyFromEnv(env = process.env) {
   }
 
   if (httpProxy && !URL.canParse(httpProxy)) {
-    throw new ERR_PROXY_INVALID_CONFIG(httpProxy);
+    throw new ERR_PROXY_INVALID_CONFIG(redactProxyUrl(httpProxy));
   }
   if (httpsProxy && !URL.canParse(httpsProxy)) {
-    throw new ERR_PROXY_INVALID_CONFIG(httpsProxy);
+    throw new ERR_PROXY_INVALID_CONFIG(redactProxyUrl(httpsProxy));
   }
 
   let originalDispatcher, originalHttpsAgent, originalHttpAgent;
@@ -186,6 +200,71 @@ function setGlobalProxyFromEnv(env = process.env) {
   };
 }
 
+/**
+ * Packs a 4-byte mask into a uint32, with byte k in bits 8k..8k+7.
+ * @param {ArrayBufferView} key
+ * @returns {number}
+ */
+function maskKeyToUint32(key) {
+  if (!isArrayBufferView(key)) {
+    throw new ERR_INVALID_ARG_TYPE('mask', ['Buffer', 'TypedArray', 'DataView'], key);
+  }
+  if (key.byteLength !== 4) {
+    throw new ERR_INVALID_ARG_VALUE('mask', key, 'must be 4 bytes long');
+  }
+  const bytes = isUint8Array(key) ?
+    /** @type {Uint8Array} */ (key) :
+    new Uint8Array(key.buffer, key.byteOffset, 4);
+  return (bytes[0] | (bytes[1] << 8) | (bytes[2] << 16) | (bytes[3] << 24)) >>> 0;
+}
+
+/**
+ * XORs `length` bytes of `source` with the repeating 4-byte `key` and writes
+ * the result to `output` at `offset` (RFC 6455, Section 5.3).
+ * @param {ArrayBufferView} source
+ * @param {ArrayBufferView} key
+ * @param {ArrayBufferView} output
+ * @param {number} offset
+ * @param {number} length
+ * @returns {void}
+ */
+function websocketMask(source, key, output, offset, length) {
+  if (!isArrayBufferView(source)) {
+    throw new ERR_INVALID_ARG_TYPE('source', ['Buffer', 'TypedArray', 'DataView'], source);
+  }
+  const maskValue = maskKeyToUint32(key);
+  if (!isArrayBufferView(output)) {
+    throw new ERR_INVALID_ARG_TYPE('output', ['Buffer', 'TypedArray', 'DataView'], output);
+  }
+  const outputLength = output.byteLength;
+  validateInteger(offset, 'offset', 0, outputLength);
+  validateInteger(length, 'length', 0, source.byteLength);
+  if (length > outputLength - offset) {
+    throw new ERR_OUT_OF_RANGE('length', `<= ${outputLength - offset}`, length);
+  }
+  if (!bindingMask(source, output, offset, length, maskValue)) {
+    throw new ERR_INVALID_ARG_VALUE(
+      'output', output, 'must not be backed by an immutable ArrayBuffer');
+  }
+}
+
+/**
+ * XORs every byte of `buffer` with the repeating 4-byte `key`, in place.
+ * @param {ArrayBufferView} buffer
+ * @param {ArrayBufferView} key
+ * @returns {void}
+ */
+function websocketUnmask(buffer, key) {
+  if (!isArrayBufferView(buffer)) {
+    throw new ERR_INVALID_ARG_TYPE('buffer', ['Buffer', 'TypedArray', 'DataView'], buffer);
+  }
+  const maskValue = maskKeyToUint32(key);
+  if (!bindingMask(buffer, buffer, 0, buffer.byteLength, maskValue)) {
+    throw new ERR_INVALID_ARG_VALUE(
+      'buffer', buffer, 'must not be backed by an immutable ArrayBuffer');
+  }
+}
+
 module.exports = {
   _connectionListener,
   METHODS: methods.toSorted(),
@@ -197,6 +276,8 @@ module.exports = {
   Server,
   ServerResponse,
   createServer,
+  isValidHeaderName,
+  isValidHeaderValue,
   validateHeaderName,
   validateHeaderValue,
   get,
@@ -206,6 +287,8 @@ module.exports = {
     parsers.max = max;
   },
   setGlobalProxyFromEnv,
+  websocketMask,
+  websocketUnmask,
 };
 
 ObjectDefineProperty(module.exports, 'maxHeaderSize', {
@@ -260,5 +343,4 @@ ObjectDefineProperty(module.exports, 'MessageEvent', {
     return lazyUndici().MessageEvent;
   },
 });
-
 }

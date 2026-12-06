@@ -9,10 +9,11 @@
 // which gates a copy: the file can drift from templates.ts and the spike stays green
 // while the product breaks. This imports the real template through
 // lib/shipped-templates.mjs — the same loader spike-template-syntax already uses — so
-// the files are whatever the studio actually writes into the VFS. (The two Vite-7 pins,
-// svelte and qwik, deliberately differ from their templates, so this is not simply the
-// better way and theirs the worse one; it is available here because nothing about this
-// template needs to differ.)
+// the files are whatever the studio actually writes into the VFS. (That is now true of
+// all seven. This paragraph used to excuse two of them, svelte and qwik, as deliberately
+// differing from their templates because of their Vite 7 pins. Svelte's pin is gone;
+// qwik's is a peer cap that has nothing to do with its files, and its copy turned out to
+// be byte-identical to the template bar one comment, so neither excuse survived contact.)
 //
 // What is no longer unlike them: RUNNING THE COMMAND THE STUDIO RUNS. `runViteSpike`
 // boots every one of the seven via an interactive `sh` with that template's own

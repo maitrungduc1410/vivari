@@ -1,5 +1,5 @@
-// VENDORED VERBATIM from Node.js v24.18.0 — lib/internal/constants.js
-// Source: https://github.com/nodejs/node/blob/v24.18.0/lib/internal/constants.js
+// VENDORED VERBATIM from Node.js v26.14.0 — lib/internal/constants.js
+// Source: https://github.com/nodejs/node/blob/v26.14.0/lib/internal/constants.js
 export default function (exports, require, module, process, internalBinding, primordials) {
 'use strict';
 
@@ -12,7 +12,9 @@ module.exports = {
   CHAR_UPPERCASE_Z: 90, /* Z */
   CHAR_LOWERCASE_Z: 122, /* z */
   CHAR_UPPERCASE_C: 67, /* C */
+  CHAR_UPPERCASE_B: 66, /* B */
   CHAR_LOWERCASE_B: 98, /* b */
+  CHAR_UPPERCASE_E: 69, /* E */
   CHAR_LOWERCASE_E: 101, /* e */
   CHAR_LOWERCASE_N: 110, /* n */
 

@@ -19,6 +19,30 @@ import { createSqliteBinding } from "./bindings/sqlite.js";
 import { OS_SIGNALS, OS_ERRNO, OS_PRIORITY, OS_DLOPEN, UV_UDP_REUSEADDR, FS_CONSTANTS, CRYPTO_CONSTANTS } from "./bindings/constants.js";
 import { captureCallSites } from "../error-stack.js";
 
+// Where the runtime's own modules are served from. Upstream's check skips `node:`
+// frames to find the first caller that is not Node itself; here the equivalent
+// is any frame that is not guest code. Guest modules always carry a `file://`
+// sourceURL for their VFS path (runtime/module.js sourceUrlFor), so a frame with
+// another scheme (the studio's http(s) bundle) or under this directory (the
+// headless twin, which loads the runtime from the host disk) is ours.
+const RUNTIME_ROOT = new URL("../", import.meta.url).href;
+const NODE_MODULES = /[\\/]node_modules[\\/]/;
+
+// Backs isInsideNodeModules(): DEP0040 (punycode) and DEP0005 (Buffer()) are only
+// for code the user wrote, so they ask whether the first non-Node frame lives in
+// node_modules. Our loader puts more frames between the guest and the builtin
+// than Node's does, so the caller's frame limit is not applied: Node's limits
+// (3 for Buffer(), 10 by default) are sized to reach the first user frame, and the
+// first guest frame decides here exactly as the C++ loop breaks on it.
+function isGuestCallerInNodeModules() {
+  for (const site of captureCallSites(200, isGuestCallerInNodeModules)) {
+    const name = String(site.getScriptNameOrSourceURL?.() || site.getFileName?.() || "");
+    if (!name || name.startsWith("node:") || !name.startsWith("file://") || name.startsWith(RUNTIME_ROOT)) continue;
+    return NODE_MODULES.test(name);
+  }
+  return false;
+}
+
 // Node's v8::PropertyFilter values used by getOwnNonIndexProperties.
 const ALL_PROPERTIES = 0;
 const ONLY_ENUMERABLE = 2;
@@ -64,6 +88,7 @@ export function createInternalBinding({ syscalls, process, netLiveness, netServe
     trigger_async_id_symbol: Symbol("trigger_async_id_symbol"),
   };
 
+  let continuationData;
   const bindings = {
     buffer: createBufferBinding(),
     // 'fs' needs the sync-bridge syscalls (to reach the Rust VFS) and process
@@ -92,15 +117,55 @@ export function createInternalBinding({ syscalls, process, netLiveness, netServe
     // across awaits — required by Next.js App Router (RSC workStore). Null in the
     // browser realm, where the sync-scope polyfill is used instead.
     async_hooks_host: hostAsyncHooks || null,
+    // diagnostics_channel's two native halves. `errors` reports a subscriber's
+    // throw as uncaught: every call site is already inside a nextTick, so a throw
+    // here reaches the loop's uncaught path exactly as Node's native call does.
+    errors: {
+      triggerUncaughtException: (err) => {
+        throw err;
+      },
+    },
+    // Node keeps per-channel subscriber counts in a buffer C++ reads, so native
+    // code can skip publishing to a channel nobody listens on. There is no native
+    // publisher here, so no channel is ever linked and the counts are only ever
+    // written by lib/diagnostics_channel.js itself.
+    diagnostics_channel: {
+      subscribers: [],
+      linkNativeChannel: () => {},
+      notifyChannelActive: () => {},
+      notifyChannelInactive: () => {},
+    },
     // trace_events: inert — internal/http records HTTP trace spans through it.
     trace_events: {
       getCategoryEnabledBuffer: () => new Uint8Array(1),
+      isTraceCategoryEnabled: () => false,
       trace: () => {},
+      usePerfetto: false,
+    },
+    // Node 26's internal/async_context_frame reads and writes V8's continuation-
+    // preserved embedder data through these. Only reached when the frame is
+    // active (`--async-context-frame`, false in internal/options), so a plain
+    // slot is enough to keep the contract if that ever changes.
+    async_context_frame: {
+      getContinuationPreservedEmbedderData: () => continuationData,
+      setContinuationPreservedEmbedderData: (v) => {
+        continuationData = v;
+      },
+    },
+    // The libuv loop clock, in ms. internal/util/throttle (util.throttle) is the
+    // only reader; it compares values against each other, never against Date.
+    timers: {
+      getLibuvNow: () => Math.floor(globalThis.performance ? globalThis.performance.now() : Date.now()),
     },
     util: {
       constants: { ALL_PROPERTIES, ONLY_ENUMERABLE },
+      // Upstream flags the promise so it never counts as an unhandled rejection;
+      // attaching a no-op rejection handler has the same observable effect.
+      markPromiseAsHandled: (promise) => {
+        if (promise && typeof promise.then === "function") promise.then(undefined, () => {});
+      },
       getOwnNonIndexProperties,
-      isInsideNodeModules: () => false,
+      isInsideNodeModules: () => isGuestCallerInNodeModules(),
       // Backs util.getCallSites(). Upstream this reads V8's stack directly; the
       // same information is reachable from here through the structured-stack API
       // that Error.prepareStackTrace exposes, which is the same V8 CallSite the

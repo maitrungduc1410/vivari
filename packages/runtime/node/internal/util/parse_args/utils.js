@@ -1,103 +1,226 @@
-// internal/util/parse_args/utils — helpers for util.parseArgs.
-//
-// Logic copied faithfully from Node's lib/internal/util/parse_args/utils.js,
-// written in plain JS (the primordial-uncurried form is unnecessary here) and
-// wrapped as a builtin factory so the loader treats it like any other module.
-
+// VENDORED VERBATIM from Node.js v26.14.0 — lib/internal/util/parse_args/utils.js
+// Source: https://github.com/nodejs/node/blob/v26.14.0/lib/internal/util/parse_args/utils.js
+// Wrapped as a builtin factory. Runs unmodified over our internalBinding layer (Path B).
+// Do not edit the body. Regenerate with: node scripts/vendor-node-lib.mjs
 export default function (exports, require, module, process, internalBinding, primordials) {
-  "use strict";
+'use strict';
 
-  const { validateObject } = require("internal/validators");
+const {
+  ArrayPrototypeFind,
+  ObjectEntries,
+  ObjectPrototypeHasOwnProperty: ObjectHasOwn,
+  StringPrototypeCharAt,
+  StringPrototypeIncludes,
+  StringPrototypeStartsWith,
+} = primordials;
 
-  // Determines if the argument may be used as an option value.
-  function isOptionValue(value) {
-    if (value == null) return false;
-    // Open Group Utility Conventions are that an option-argument may start with
-    // a dash; parseArgs is greedy and accepts anything here.
-    return true;
-  }
+const {
+  validateObject,
+} = require('internal/validators');
 
-  // Detect whether there is possible confusion and require further protection.
-  function isOptionLikeValue(value) {
-    if (value == null) return false;
-    return value.length > 1 && value.charAt(0) === "-";
-  }
+// These are internal utilities to make the parsing logic easier to read, and
+// add lots of detail for the curious. They are in a separate file to allow
+// unit testing, although that is not essential (this could be rolled into
+// main file and just tested implicitly via API).
+//
+// These routines are for internal use, not for export to client.
 
-  // Determines if `arg` is just a short option, e.g. '-f'.
-  function isLoneShortOption(arg) {
-    return arg.length === 2 && arg.charAt(0) === "-" && arg.charAt(1) !== "-";
-  }
+/**
+ * Return the named property, but only if it is an own property.
+ * @returns {any|undefined}
+ */
+function objectGetOwn(obj, prop) {
+  if (ObjectHasOwn(obj, prop))
+    return obj[prop];
+}
 
-  // Determines if `arg` is a lone long option, e.g. '--foo' (not '--foo=bar').
-  function isLoneLongOption(arg) {
-    return arg.length > 2 && arg.startsWith("--") && !arg.includes("=", 3);
-  }
+/**
+ * Return the named options property, but only if it is an own property.
+ * @returns {any|undefined}
+ */
+function optionsGetOwn(options, longOption, prop) {
+  if (ObjectHasOwn(options, longOption))
+    return objectGetOwn(options[longOption], prop);
+}
 
-  // Determines if `arg` is a long option and value, e.g. '--foo=bar'.
-  function isLongOptionAndValue(arg) {
-    return arg.length > 2 && arg.startsWith("--") && arg.includes("=", 3);
-  }
+/**
+ * Determines if the argument may be used as an option value.
+ * @example
+ * ```
+ * isOptionValue('V') // returns true
+ * isOptionValue('-v') // returns true (greedy)
+ * isOptionValue('--foo') // returns true (greedy)
+ * isOptionValue(undefined) // returns false
+ * ```
+ * @returns {boolean}
+ */
+function isOptionValue(value) {
+  if (value == null) return false;
 
-  // Determines if `arg` is a short option group, e.g. '-ab'.
-  function isShortOptionGroup(arg, options) {
-    if (arg.length <= 2) return false;
-    if (arg.charAt(0) !== "-") return false;
-    if (arg.charAt(1) === "-") return false;
+  // Open Group Utility Conventions are that an option-argument
+  // is the argument after the option, and may start with a dash.
+  return true; // greedy!
+}
 
-    const firstShort = arg.charAt(1);
-    const longOption = findLongOptionForShort(firstShort, options);
-    return optionsGetOwn(options, longOption, "type") !== "string";
-  }
+/**
+ * Detect whether there is possible confusion and user may have omitted
+ * the option argument, like `--port --verbose` when `port` of type:string.
+ * In strict mode we throw errors if value is option-like.
+ * @returns {boolean}
+ */
+function isOptionLikeValue(value) {
+  if (value == null) return false;
 
-  // Determine if arg is a short string option followed by its value, e.g. '-fFILE'.
-  function isShortOptionAndValue(arg, options) {
-    validateObject(options, "options");
+  return value.length > 1 && StringPrototypeCharAt(value, 0) === '-';
+}
 
-    if (arg.length <= 2) return false;
-    if (arg.charAt(0) !== "-") return false;
-    if (arg.charAt(1) === "-") return false;
+/**
+ * Determines if `arg` is just a short option.
+ * @example '-f'
+ * @returns {boolean}
+ */
+function isLoneShortOption(arg) {
+  return arg.length === 2 &&
+    StringPrototypeCharAt(arg, 0) === '-' &&
+    StringPrototypeCharAt(arg, 1) !== '-';
+}
 
-    const shortOption = arg.charAt(1);
-    const longOption = findLongOptionForShort(shortOption, options);
-    return optionsGetOwn(options, longOption, "type") === "string";
-  }
+/**
+ * Determines if `arg` is a lone long option.
+ * @example
+ * ```
+ * isLoneLongOption('a') // returns false
+ * isLoneLongOption('-a') // returns false
+ * isLoneLongOption('--foo') // returns true
+ * isLoneLongOption('--foo=bar') // returns false
+ * ```
+ * @returns {boolean}
+ */
+function isLoneLongOption(arg) {
+  return arg.length > 2 &&
+    StringPrototypeStartsWith(arg, '--') &&
+    !StringPrototypeIncludes(arg, '=', 3);
+}
 
-  // Find the long option associated with a short option, or the short option
-  // itself if no long option is configured with that `short`.
-  function findLongOptionForShort(shortOption, options) {
-    validateObject(options, "options");
-    const longOptionEntry = Object.entries(options).find(
-      ([, optionConfig]) => objectGetOwn(optionConfig, "short") === shortOption,
-    );
-    return longOptionEntry?.[0] ?? shortOption;
-  }
+/**
+ * Determines if `arg` is a long option and value in the same argument.
+ * @example
+ * ```
+ * isLongOptionAndValue('--foo') // returns false
+ * isLongOptionAndValue('--foo=bar') // returns true
+ * ```
+ * @returns {boolean}
+ */
+function isLongOptionAndValue(arg) {
+  return arg.length > 2 &&
+    StringPrototypeStartsWith(arg, '--') &&
+    StringPrototypeIncludes(arg, '=', 3);
+}
 
-  // Whether a default value should be applied for an option not set by args.
-  function useDefaultValueOption(longOption, optionConfig, values) {
-    return objectGetOwn(optionConfig, "default") !== undefined && values[longOption] === undefined;
-  }
+/**
+ * Determines if `arg` is a short option group.
+ *
+ * See Guideline 5 of the [Open Group Utility Conventions](https://pubs.opengroup.org/onlinepubs/9699919799/basedefs/V1_chap12.html).
+ *   One or more options without option-arguments, followed by at most one
+ *   option that takes an option-argument, should be accepted when grouped
+ *   behind one '-' delimiter.
+ * @example
+ * ```
+ * isShortOptionGroup('-a', {}) // returns false
+ * isShortOptionGroup('-ab', {}) // returns true
+ * // -fb is an option and a value, not a short option group
+ * isShortOptionGroup('-fb', {
+ *   options: { f: { type: 'string' } }
+ * }) // returns false
+ * isShortOptionGroup('-bf', {
+ *   options: { f: { type: 'string' } }
+ * }) // returns true
+ * // -bfb is an edge case, return true and caller sorts it out
+ * isShortOptionGroup('-bfb', {
+ *   options: { f: { type: 'string' } }
+ * }) // returns true
+ * ```
+ * @returns {boolean}
+ */
+function isShortOptionGroup(arg, options) {
+  if (arg.length <= 2) return false;
+  if (StringPrototypeCharAt(arg, 0) !== '-') return false;
+  if (StringPrototypeCharAt(arg, 1) === '-') return false;
 
-  // Own-property reads that ignore __proto__ etc. (prototype-pollution safe).
-  function objectGetOwn(obj, prop) {
-    if (Object.prototype.hasOwnProperty.call(obj, prop)) return obj[prop];
-  }
+  const firstShort = StringPrototypeCharAt(arg, 1);
+  const longOption = findLongOptionForShort(firstShort, options);
+  return optionsGetOwn(options, longOption, 'type') !== 'string';
+}
 
-  function optionsGetOwn(options, longOption, prop) {
-    if (Object.prototype.hasOwnProperty.call(options, longOption))
-      return objectGetOwn(options[longOption], prop);
-  }
+/**
+ * Determine if arg is a short string option followed by its value.
+ * @example
+ * ```
+ * isShortOptionAndValue('-a', {}); // returns false
+ * isShortOptionAndValue('-ab', {}); // returns false
+ * isShortOptionAndValue('-fFILE', {
+ *   options: { foo: { short: 'f', type: 'string' }}
+ * }) // returns true
+ * ```
+ * @returns {boolean}
+ */
+function isShortOptionAndValue(arg, options) {
+  validateObject(options, 'options');
 
-  module.exports = {
-    findLongOptionForShort,
-    isLoneLongOption,
-    isLoneShortOption,
-    isLongOptionAndValue,
-    isOptionValue,
-    isOptionLikeValue,
-    isShortOptionAndValue,
-    isShortOptionGroup,
-    useDefaultValueOption,
-    objectGetOwn,
-    optionsGetOwn,
-  };
+  if (arg.length <= 2) return false;
+  if (StringPrototypeCharAt(arg, 0) !== '-') return false;
+  if (StringPrototypeCharAt(arg, 1) === '-') return false;
+
+  const shortOption = StringPrototypeCharAt(arg, 1);
+  const longOption = findLongOptionForShort(shortOption, options);
+  return optionsGetOwn(options, longOption, 'type') === 'string';
+}
+
+/**
+ * Find the long option associated with a short option. Looks for a configured
+ * `short` and returns the short option itself if a long option is not found.
+ * @example
+ * ```
+ * findLongOptionForShort('a', {}) // returns 'a'
+ * findLongOptionForShort('b', {
+ *   options: { bar: { short: 'b' } }
+ * }) // returns 'bar'
+ * ```
+ * @returns {boolean}
+ */
+function findLongOptionForShort(shortOption, options) {
+  validateObject(options, 'options');
+  const longOptionEntry = ArrayPrototypeFind(
+    ObjectEntries(options),
+    ({ 1: optionConfig }) => objectGetOwn(optionConfig, 'short') === shortOption,
+  );
+  return longOptionEntry?.[0] ?? shortOption;
+}
+
+/**
+ * Check if the given option includes a default value
+ * and that option has not been set by the input args.
+ * @param {string} longOption - long option name e.g. 'foo'
+ * @param {object} optionConfig - the option configuration properties
+ * @param {object} values - option values returned in `values` by parseArgs
+ * @returns {boolean}
+ */
+function useDefaultValueOption(longOption, optionConfig, values) {
+  return objectGetOwn(optionConfig, 'default') !== undefined &&
+    values[longOption] === undefined;
+}
+
+module.exports = {
+  findLongOptionForShort,
+  isLoneLongOption,
+  isLoneShortOption,
+  isLongOptionAndValue,
+  isOptionValue,
+  isOptionLikeValue,
+  isShortOptionAndValue,
+  isShortOptionGroup,
+  useDefaultValueOption,
+  objectGetOwn,
+  optionsGetOwn,
+};
 }

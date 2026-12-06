@@ -61,6 +61,12 @@ import { Parser, version as acornVersion } from "../packages/runtime/vendor/acor
 const ALLOWED_MISSING_IDS = {
   "internal/source_map/source_map_cache":
     "util.getCallSites({ sourceMap: true }) — pulls four further unregistered internal/source_map/* ids. Plain getCallSites() does NOT come here: internalBinding('util').getCallSites exists now, and lib/util.js only reaches the cache under sourceMap:true or --enable-source-maps.",
+  "internal/streams/iter/classic":
+    "Readable.prototype[Symbol.for('Stream.toAsyncStreamable')] — behind --experimental-stream-iter, which internal/options never reports as set, so readable.js throws ERR_STREAM_ITER_MISSING_FLAG before this require. The iter/* tree (13 files) is Node 26's experimental streams API.",
+  "internal/streams/iter/types":
+    "same --experimental-stream-iter gate as internal/streams/iter/classic, in the same branch of readable.js.",
+  os:
+    "internal/tty's getColorDepth requires it only inside `if (process.platform === 'win32')`, to read the Windows build number. The runtime reports linux, so the branch never runs (`os` itself is an eager builtin, not a loader factory).",
 };
 
 const ALLOWED_MISSING_BINDINGS = {
@@ -308,6 +314,31 @@ const literalString = (n) =>
       ? n.quasis[0].value.cooked
       : null;
 
+// `const lazy = { key: 'module id', ... }` (optionally wrapped in
+// ObjectSetPrototypeOf(..., null)) declared once in the same file, or null.
+// Anything else (a second binding of the name, a computed or non-literal entry)
+// is null, i.e. reported as unparseable.
+function lazyIdMap(ast, ref) {
+  if (!ref || ref.type !== "Identifier") return null;
+  const decls = [];
+  walkAst(ast, (x) => {
+    if (x.type === "VariableDeclarator" && x.id.type === "Identifier" && x.id.name === ref.name) decls.push(x);
+  });
+  if (decls.length !== 1 || !decls[0].init) return null;
+  let obj = decls[0].init;
+  if (obj.type === "CallExpression" && obj.callee.type === "Identifier" && obj.callee.name === "ObjectSetPrototypeOf") obj = obj.arguments[0];
+  if (!obj || obj.type !== "ObjectExpression") return null;
+  const map = {};
+  for (const p of obj.properties) {
+    if (p.type !== "Property" || p.computed) return null;
+    const k = keyName(p.key);
+    const v = literalString(p.value);
+    if (k === null || v === null) return null;
+    map[k] = v;
+  }
+  return map;
+}
+
 function countLiteralRequires(node) {
   let n = 0;
   walkAst(node, (x) => {
@@ -372,10 +403,18 @@ for (const [file, { ast }] of sources) {
         keysNode && keysNode.type === "ArrayExpression" && keysNode.elements.every((e) => literalString(e) !== null)
           ? keysNode.elements.map(literalString)
           : null;
-      if (id === null || keys === null) {
+      // Node 26 also takes a map { key: 'module id' } in place of the id (each key's
+      // value is that module's whole exports); lib/stream.js binds it to a const.
+      const idMap = id === null ? lazyIdMap(ast, node.arguments[1]) : null;
+      if ((id === null && idMap === null) || keys === null) {
         unparseable.push({ ...site, what: "defineLazyProperties() with a non-literal id or key list" });
-      } else {
+      } else if (id !== null) {
         push(idRefs, stripNode(id), { ...site, lazyKeys: keys });
+      } else {
+        for (const k of keys) {
+          if (!(k in idMap)) unparseable.push({ ...site, what: `defineLazyProperties() key '${k}' is not in its id map` });
+          else push(idRefs, stripNode(idMap[k]), site);
+        }
       }
       return;
     }

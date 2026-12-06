@@ -135,8 +135,8 @@ function makeVm() {
     execPath: "/usr/bin/node",
     platform: "linux",
     arch: "wasm32",
-    version: "v24.18.0",
-    versions: { node: "24.18.0", v8: "12.0" },
+    version: "v26.14.0",
+    versions: { node: "26.14.0", v8: "12.0" },
     pid: 42,
     cwd: () => "/",
     chdir: () => {},
@@ -170,7 +170,9 @@ function makeVm() {
   globalThis.setTimeout = (fn, _ms, ...a) => {
     const t = { fn: () => fn(...a), cancelled: false };
     timers.push(t);
-    return { unref: () => t, ref: () => t, close: () => (t.cancelled = true), _t: t };
+    // refresh(): Node 26's net.js re-arms a socket's idle timer on every write.
+    const h = { unref: () => h, ref: () => h, refresh: () => h, close: () => (t.cancelled = true), _t: t };
+    return h;
   };
   globalThis.clearTimeout = (h) => {
     if (h && h._t) h._t.cancelled = true;

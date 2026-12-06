@@ -1,19 +1,28 @@
-// internal/assert — minimal shim. Node's internal modules use it as a
-// developer-invariant check (require('internal/assert')(cond)). A throwing
-// assert with the same call shape is all the vendored modules need.
-
+// VENDORED VERBATIM from Node.js v26.14.0 — lib/internal/assert.js
+// Source: https://github.com/nodejs/node/blob/v26.14.0/lib/internal/assert.js
+// Wrapped as a builtin factory. Runs unmodified over our internalBinding layer (Path B).
+// Do not edit the body. Regenerate with: node scripts/vendor-node-lib.mjs
 export default function (exports, require, module, process, internalBinding, primordials) {
-  "use strict";
+'use strict';
 
-  function assert(value, message) {
-    if (!value) {
-      throw new Error(message || "Vivari internal assertion failed");
-    }
+let error;
+function lazyError() {
+  return error ??= require('internal/errors').codes.ERR_INTERNAL_ASSERTION;
+}
+
+function assert(value, message) {
+  if (!value) {
+    const ERR_INTERNAL_ASSERTION = lazyError();
+    throw new ERR_INTERNAL_ASSERTION(message);
   }
-  assert.ok = assert;
-  assert.fail = (message) => {
-    throw new Error(message || "Vivari internal assertion failed");
-  };
+}
 
-  module.exports = assert;
+function fail(message) {
+  const ERR_INTERNAL_ASSERTION = lazyError();
+  throw new ERR_INTERNAL_ASSERTION(message);
+}
+
+assert.fail = fail;
+
+module.exports = assert;
 }

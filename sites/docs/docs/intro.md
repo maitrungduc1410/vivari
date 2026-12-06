@@ -36,13 +36,13 @@ Node's APIs (`fs.readFileSync`, `require()`, …) are **synchronous**. Browsers 
 | Process model | A kernel + PID table + shell; `execSync`, pipes, signals |
 | Virtual networking | `http.createServer().listen()` previewed live in an iframe |
 | Package managers | `npm` / `yarn` / `pnpm` / `corepack` with content-addressed caches |
-| Frameworks | Next.js 16 (App Router + RSC), Vite (React, Vue, Svelte 5, Solid, Qwik, Preact, Lit), Astro, Angular, and the servers (Express, NestJS, Fastify, Hono, …) |
+| Frameworks | Next.js 16 (App Router + RSC), Vite (React, Vue, Svelte 5, Solid, Qwik, Preact, Lit), Nuxt 4, SvelteKit, Astro, Angular, and the servers (Express, NestJS, Fastify, Hono, …) |
 | [Bun](./bun) | `bun install` / `run` / `test`, `Bun.serve`, `Bun.build`, `bun:sqlite`, `bun repl`. An API-compatible shim, not the native binary |
 | [Python](./python) | Real CPython 3.14 via Pyodide, with `pip` and a REPL; the templates around it (`pytest`, the notebook, the scientific stack, the web frameworks) are experimental |
 | Databases | SQLite via `bun:sqlite`; the sql.js, Python `sqlite3`/SQLAlchemy and PGlite (Postgres) templates are experimental |
 | Debugger | Breakpoints, stepping and evaluation in guest Node processes over the Chrome DevTools Protocol (in the Studio) |
 
-**Experimental** does not mean a sketch: it runs, and you can go and try it. It means the thing is not yet held in place by a check that would catch it breaking. Most of these carry a per-template flag, whose bar for graduation is specific: a green spike of the template's own (`scripts/spike-<name>.mjs`). Nuxt, SvelteKit, TanStack Router, PGlite, sql.js and every Python template except the bare `python` starter are experimental today.
+**Experimental** does not mean a sketch: it runs, and you can go and try it. It means the thing is not yet held in place by a check that would catch it breaking. Most of these carry a per-template flag, whose bar for graduation is specific: a green spike of the template's own (`scripts/spike-<name>.mjs`). TanStack Router, PGlite, sql.js and every Python template except the bare `python` starter are experimental today.
 
 ## Genuinely open
 

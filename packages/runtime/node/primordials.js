@@ -157,6 +157,11 @@ const SafeStringPrototypeSearch = (str, regexp) => {
 const SafePromiseAll = (promises, mapFn) =>
   Promise.all(mapFn ? ArrayPrototypeMap(promises, mapFn) : promises);
 
+// `promise.finally(fn)` without reading a patchable `.finally` off the instance
+// (lib/timers/promises.js uses it to drop an abort listener once settled).
+const SafePromisePrototypeFinally = (promise, onFinally) =>
+  Reflect.apply(Promise.prototype.finally, promise, [onFinally]);
+
 // Names that don't follow the <Ns><Member> scheme. `uncurryThis` is a primordial
 // helper itself; the Safe* collections are Node's monkeypatch-proof subclasses —
 // plain Map/Set/WeakMap are behaviourally equivalent for our vendored modules.
@@ -168,8 +173,16 @@ const SPECIALS = {
   SafeSet: Set,
   SafeWeakMap: WeakMap,
   SafeWeakSet: WeakSet,
+  SafeWeakRef: WeakRef,
+  SafeFinalizationRegistry: FinalizationRegistry,
   SafePromiseAll,
+  SafePromisePrototypeFinally,
   SafeStringPrototypeSearch,
+  // Upstream's `ArrayPrototypePushApply(arr, items)` = arr.push(...items) without
+  // a spread, so a long `items` cannot blow the argument limit (parse_args uses
+  // both).
+  ArrayPrototypePushApply: (array, items) => Reflect.apply(Array.prototype.push, array, items),
+  ArrayPrototypeUnshiftApply: (array, items) => Reflect.apply(Array.prototype.unshift, array, items),
   // Node's iterator over a string's code points that patched String.prototype
   // cannot reach; the plain one is the same iteration (internal/readline).
   SafeStringIterator: function SafeStringIterator(string) {

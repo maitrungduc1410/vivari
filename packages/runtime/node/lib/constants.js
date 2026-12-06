@@ -1,29 +1,47 @@
-// The deprecated public `constants` module — a flat aggregate of the errno,
-// signal, dlopen, priority, fs and OpenSSL tables. Modern code uses
-// `fs.constants` / `os.constants` / `crypto.constants`; some older packages still
-// `require('constants')`.
+// VENDORED VERBATIM from Node.js v26.14.0 — lib/constants.js
+// Source: https://github.com/nodejs/node/blob/v26.14.0/lib/constants.js
+// Wrapped as a builtin factory. Runs unmodified over our internalBinding layer (Path B).
+// Do not edit the body. Regenerate with: node scripts/vendor-node-lib.mjs
+export default function (exports, require, module, process, internalBinding, primordials) {
+// Copyright Joyent, Inc. and other Node contributors.
 //
-// Built from internalBinding('constants'), as Node builds it. It used to carry its
-// own second copy of errno and signals — half the names, and two Windows-only ones
-// (WSAEINTR, WSAEBADF) that a Linux Node does not define — so the same constant
-// could read one way here and another way through `os.constants`.
+// Permission is hereby granted, free of charge, to any person obtaining a
+// copy of this software and associated documentation files (the
+// "Software"), to deal in the Software without restriction, including
+// without limitation the rights to use, copy, modify, merge, publish,
+// distribute, sublicense, and/or sell copies of the Software, and to permit
+// persons to whom the Software is furnished to do so, subject to the
+// following conditions:
+//
+// The above copyright notice and this permission notice shall be included
+// in all copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+// OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+// MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN
+// NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+// DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+// OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+// USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-export default function (
-  exports,
-  require,
-  module,
-  process,
-  internalBinding,
-  primordials,
-) {
-  const { os, fs, crypto } = internalBinding("constants");
+'use strict';
 
-  module.exports = {
-    ...os.errno,
-    ...os.signals,
-    ...os.dlopen,
-    ...os.priority,
-    ...fs,
-    ...crypto,
-  };
+const {
+  ObjectAssign,
+  ObjectFreeze,
+} = primordials;
+
+// This module is deprecated in documentation only. Users should be directed
+// towards using the specific constants exposed by the individual modules on
+// which they are most relevant.
+// Deprecation Code: DEP0008
+const constants = internalBinding('constants');
+ObjectAssign(exports,
+             constants.os.dlopen,
+             constants.os.errno,
+             constants.os.priority,
+             constants.os.signals,
+             constants.fs,
+             constants.crypto);
+ObjectFreeze(exports);
 }

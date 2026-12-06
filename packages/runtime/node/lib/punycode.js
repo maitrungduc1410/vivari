@@ -1,9 +1,21 @@
-// Vendored verbatim from punycode.js@2.3.1 (MIT © Mathias Bynens) — the exact
-// module Node.js bundles for `require('punycode')`. Wrapped in our factory
-// signature; the body is unchanged (it only uses `module.exports`, no requires).
-// https://github.com/mathiasbynens/punycode.js
+// VENDORED VERBATIM from Node.js v26.14.0 — lib/punycode.js
+// Source: https://github.com/nodejs/node/blob/v26.14.0/lib/punycode.js
+// Wrapped as a builtin factory. Runs unmodified over our internalBinding layer (Path B).
+// Do not edit the body. Regenerate with: node scripts/vendor-node-lib.mjs
 export default function (exports, require, module, process, internalBinding, primordials) {
 'use strict';
+const {
+  isInsideNodeModules,
+} = internalBinding('util');
+
+if (!isInsideNodeModules()) {
+	process.emitWarning(
+		'The `punycode` module is deprecated. Please use a userland ' +
+		'alternative instead.',
+		'DeprecationWarning',
+		'DEP0040',
+	);
+}
 
 /** Highest positive signed 32-bit float value */
 const maxInt = 2147483647; // aka. 0x7FFFFFFF or 2^31-1
@@ -427,7 +439,7 @@ const punycode = {
 	 * @memberOf punycode
 	 * @type String
 	 */
-	'version': '2.3.1',
+	'version': '2.1.0',
 	/**
 	 * An object of methods to convert from JavaScript's internal character
 	 * representation (UCS-2) to Unicode code points, and back.

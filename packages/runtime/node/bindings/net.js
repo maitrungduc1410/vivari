@@ -99,7 +99,10 @@ export function createNetBindings({ process, liveness, syscalls, netServers, pip
   const kArrayBufferOffset = 1;
   const kBytesWritten = 2;
   const kLastWriteWasAsync = 3;
-  const streamBaseState = [0, 0, 0, 0]; // indexable like Node's AliasedArray
+  // Node 26: the error of a write that failed after being queued. Loopback
+  // writes never fail that way, so it stays 0.
+  const kLastWriteErr = 4;
+  const streamBaseState = [0, 0, 0, 0, 0]; // indexable like Node's AliasedArray
 
   // Request wrappers: plain carriers whose props net/stream_base_commons set.
   class WriteWrap {}
@@ -113,6 +116,7 @@ export function createNetBindings({ process, liveness, syscalls, netServers, pip
     kArrayBufferOffset,
     kBytesWritten,
     kLastWriteWasAsync,
+    kLastWriteErr,
   };
 
   // ---- tcp_wrap: the loopback TCP handle ------------------------------------

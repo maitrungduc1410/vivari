@@ -446,9 +446,9 @@ const sveltePkg = (ts: boolean) => `{
     "preview": "vite preview"
   },
   "devDependencies": {
-    "@sveltejs/vite-plugin-svelte": "^6.0.0",
-    "svelte": "^5.0.0",
-    "vite": "^7.0.0"${ts ? `,
+    "@sveltejs/vite-plugin-svelte": "^7.0.0",
+    "svelte": "^5.46.4",
+    "vite": "^8.4.0"${ts ? `,
     "svelte-check": "^4.0.0",
     "typescript": "^5.7.0"` : ""}
   }
@@ -549,17 +549,26 @@ function svelteTemplate(ts: boolean): TemplateDef {
       reload: false,
       install: "npm install",
       dev: VITE_DEV,
-      // Pinned to Vite 7 + @sveltejs/vite-plugin-svelte@^6 (proven green by
-      // scripts/spike-svelte.mjs). Vite 8 is deliberately avoided here: its default
-      // dep optimizer is rolldown-wasm, and vite-plugin-svelte forces a SECOND (ssr)
-      // optimize pass on boot that can't be disabled from user config. In-VM that
-      // second rolldown bundle panics — "Access tokio runtime failed in spawn"
-      // (napi-rs tokio runtime is shut down after the first/client bundle and never
-      // re-inits under wasi) — which crashes the dev server. This is a known upstream
-      // rolldown-on-wasi bug that also hits StackBlitz/WebContainer (rolldown#8747,
-      // #9134; napi-rs#2847). Vite 7 sidesteps it entirely by using the esbuild
-      // optimizer, which runs in-process via esbuild-inproc-patch.js (same path that
-      // graduated Qwik). Revisit Vite 8 once the rolldown wasi tokio lifecycle is fixed.
+      // On Vite 8 + @sveltejs/vite-plugin-svelte@^7 since rolldown fixed the wasi
+      // tokio lifecycle. This was pinned to Vite 7 because the plugin
+      // forces a SECOND, (ssr) dep-optimize pass on boot that user config cannot turn
+      // off, and in-VM that second rolldown-wasm bundle panicked with "Access tokio
+      // runtime failed in spawn": napi's tokio runtime is a Rust static, shut down
+      // after the first bundle and never re-initialised under wasi, so the dev server
+      // died (rolldown#8747, #9134; napi-rs#2847). Vite 7 sidestepped it by using the
+      // esbuild optimizer instead.
+      //
+      // Note what that means for the gate, because it is the whole reason this pin
+      // could be lifted: the two-pass path is not optional here, so a green run IS a
+      // run of it rather than a lucky single-pass one. It is also invisible in the
+      // dev-server log, which prints only the `(client)` line, so `spike-svelte.mjs`
+      // asserts `node_modules/.vite/deps_ssr` instead: 58 client deps and 75 ssr deps
+      // on rolldown 1.3.4, both passes clean. The same two counts come off `sveltekit`,
+      // so this plain SPA is not the easier case of the two; it is the same case.
+      //
+      // No `@rolldown/binding-wasm32-wasi` is declared: rolldown 1.3 lists it in its
+      // own optionalDependencies again and npm auto-selects it on wasm32, which is the
+      // only way to get it at rolldown's exact version. See AGENTS.md.
     },
     files,
   };
@@ -7694,6 +7703,19 @@ button { padding: .6rem 1.2rem; border-radius: 8px; border: 1px solid #00dc82; b
 }
 
 // ── SvelteKit ────────────────────────────────────────────────────────────────
+// On Vite 8, like the plain `svelte` template two screens up. Both were held back by
+// the rolldown-on-wasi panic on a SECOND dep-optimize pass, which rolldown has fixed,
+// and the two turn out to be the same case rather than SvelteKit being the harder
+// one: measured, each writes 58 entries to `.vite/deps` and 75 to `.vite/deps_ssr`,
+// so the (ssr) pass is the Vite-8 + plugin-7 pair's and not something SvelteKit adds.
+// (An earlier version of this comment credited SvelteKit with forcing it. It does
+// not; the counts are identical.) What SvelteKit does add is SSR itself, which is why
+// `spike-sveltekit.mjs` asserts the route comes back server-RENDERED while
+// `spike-svelte.mjs` asserts the second pass left its directory behind.
+//
+// It declares no `@rolldown/binding-wasm32-wasi`: rolldown 1.3 lists it in its own
+// optionalDependencies again and npm auto-selects it on wasm32, and a pin that
+// drifts off rolldown's version is what stopped four Vite 8 templates booting.
 function svelteKitTemplate(): TemplateDef {
   return {
     manifest: {
@@ -7711,7 +7733,6 @@ function svelteKitTemplate(): TemplateDef {
       reload: false,
       install: "npm install",
       dev: VITE_DEV,
-      experimental: true,
     },
     files: {
       "package.json": `{
@@ -7729,9 +7750,7 @@ function svelteKitTemplate(): TemplateDef {
     "@sveltejs/kit": "^2.8.0",
     "@sveltejs/vite-plugin-svelte": "^7.0.0",
     "svelte": "^5.46.4",
-    "@rolldown/binding-wasm32-wasi": "~1.2.0",
-    "@napi-rs/wasm-runtime": "1.2.5",
-    "vite": "^8.0.0"
+    "vite": "^8.4.0"
   }
 }
 `,
@@ -8310,6 +8329,15 @@ function qwikTemplate(): TemplateDef {
       reload: false,
       install: "npm install",
       dev: VITE_DEV,
+      // `vite ^7.0.0` is NOT the rolldown-wasi pin that `svelte` carried and dropped.
+      // `@builder.io/qwik@1.x` declares `peer vite ">=5 <8"`, so Vite 8 is an ERESOLVE
+      // here rather than anything to do with this VM: re-measured on 1.20.4, the cap is
+      // unchanged and still the live reason. The section header above this group has the
+      // rest (the esbuild-wasm alias Vite 7's optimizer needs, `csr: true`, and why
+      // `imageDevTools` is off). Vite 8 needs Qwik 2, which is a different package
+      // (`@qwik.dev/core`, `peer vite ">=8 <9"`) and at rc: measured working in-VM at
+      // 2.0.0-rc.5 on Vite 8.4.1, so the move is available and deliberately not taken
+      // while it is a release candidate. See "Qwik's Vite 7 pin is real" in roadmap.md.
     },
     files: {
       "package.json": `{
@@ -10605,8 +10633,8 @@ code {
 //
 // Two in-VM facts, both settled by scripts/spike-ember.mjs rather than assumed:
 // @embroider/vite runs exactly ONE (client) rolldown dep-optimize pass, so Vite 8
-// is fine here — the two-pass rolldown-wasi tokio panic that pins Svelte to Vite 7
-// needs an SSR optimize this app never performs; and content-tag's wasm (the .gjs
+// is fine here: the two-pass rolldown-wasi tokio panic that once pinned Svelte to
+// Vite 7 needs an SSR optimize this app never performs; and content-tag's wasm (the .gjs
 // preprocessor) instantiates in-VM the way lightningcss-wasm does.
 //
 // Compiling a `.gjs` is TWO stages and BOTH must run: content-tag turns `<template>`

@@ -87,7 +87,9 @@ async function shippedDevCommand(templateId) {
  *   gates and folded into the verdict. This exists so knowledge like "what a compiled
  *   `.gjs` looks like" lives in the framework's own spike instead of accreting as
  *   one-caller parameters here. Use it for anything the five standard gates cannot say:
- *   a client-router deep link, a second route's module, an asserted ABSENCE.
+ *   a client-router deep link, a second route's module, an asserted ABSENCE. The ctx's
+ *   `pollDir(relPath)` reads a directory under the project root, polling, for an
+ *   assertion about what the optimiser wrote rather than what it logged.
  * @returns {Promise<boolean>} true on PASS.
  */
 export async function runViteSpike({ name, dir, templateId, files, entryModule, titleMarker, base = "/", entryMarker, extraChecks }) {
@@ -401,6 +403,24 @@ export async function runViteSpike({ name, dir, templateId, files, entryModule, 
     }
     return r;
   };
+  // Reads a directory under the project root, POLLING until it has entries or the
+  // window runs out. Vite's optimiser writes asynchronously and can serve the first
+  // requests while it is still going, so a single read is a race that this harness
+  // has already lost once (gate 7's comment below has the incident). Both gate 7 and
+  // any `extraChecks` that asserts an on-disk artifact go through this, so there is
+  // one poll rather than one per caller.
+  const pollDir = async (rel, tries = 40) => {
+    for (let i = 0; i < tries; i++) {
+      try {
+        const entries = kernel.readdir(dir + "/" + rel) || [];
+        if (entries.length > 0) return entries;
+      } catch {
+        /* not created yet, or never */
+      }
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    return [];
+  };
 
   let rootOk = false;
   let clientOk = false;
@@ -427,7 +447,7 @@ export async function runViteSpike({ name, dir, templateId, files, entryModule, 
     if (!entryOk) console.log("  entry body head: " + entryBody.slice(0, 300).replace(/\n/g, " "));
 
     if (extraChecks) {
-      const results = await extraChecks({ get, getRetry, decode, base });
+      const results = await extraChecks({ get, getRetry, decode, base, pollDir });
       for (const r of results) {
         console.log(`  ${r.ok ? "ok  " : "FAIL"}  ${r.label}${r.detail ? `  — ${r.detail}` : ""}`);
         if (!r.ok) extraOk = false;
@@ -460,15 +480,7 @@ export async function runViteSpike({ name, dir, templateId, files, entryModule, 
   // one it names is worse than no gate, because the first red is read as noise and so
   // is the second. Waiting costs nothing in the failing case this exists for: there the
   // scan has ALREADY failed, so the directory is never written and the poll runs out.
-  let deps = [];
-  for (let i = 0; i < 40 && deps.length === 0; i++) {
-    try {
-      deps = kernel.readdir(dir + "/node_modules/.vite/deps") || [];
-    } catch {
-      /* not created yet, or never */
-    }
-    if (deps.length === 0) await new Promise((r) => setTimeout(r, 250));
-  }
+  const deps = await pollDir("node_modules/.vite/deps");
   const preBundled = deps.length > 0;
   console.log(`  dev server still listening on ${PORT}: ${stillServing}`);
   console.log(`  dependency scan failed: ${scanFailed}`);

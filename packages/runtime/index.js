@@ -523,7 +523,7 @@ export function createRuntime({
 
   // Path B: Node's REAL lib/ modules run on top of our internalBinding layer.
   // `path`, `buffer`, `fs`, `events` and `util` are vendored, unmodified Node
-  // v24.18.0 source; `Buffer` is the real Buffer (Uint8Array subclass) over
+  // v26.14.0 source; `Buffer` is the real Buffer (Uint8Array subclass) over
   // internalBinding('buffer'), `fs` is Node's real lib/fs.js over
   // internalBinding('fs') (node/bindings/fs.js -> Rust VFS via the sync bridge),
   // and `events`/`util` run on our shared internal layer (util.inspect bridged).
@@ -594,6 +594,76 @@ export function createRuntime({
         return chainable.has(m) ? process : r; // Node returns the emitter (→ process) for chainable ops
       };
     }
+  }
+  // ---- process.emitWarning -----------------------------------------------------
+  // Node's lib/internal/process/warning.js, minus --trace-warnings and
+  // --redirect-warnings. It was missing entirely, and the vendored lib calls it
+  // on real paths (timers' negative/NaN/overflow delays, mkdtemp templates,
+  // fs.cp's timestamp precision, http's insecure parser, Buffer() DEP0005), so
+  // each of those died as "process.emitWarning is not a function" instead of
+  // warning. The default printer is an ordinary 'warning' listener, as in Node,
+  // so listenerCount('warning') reads 1 there too.
+  {
+    const { codes: { ERR_INVALID_ARG_TYPE } } = nodeModules.require("internal/errors");
+    const noWarnings = () =>
+      process.env.NODE_NO_WARNINGS === "1" || (process.execArgv || []).includes("--no-warnings");
+    let hintedTrace = false;
+    process.emitWarning = function emitWarning(warning, type, code, ctor) {
+      let detail;
+      if (type !== null && typeof type === "object" && !Array.isArray(type)) {
+        ctor = type.ctor;
+        code = type.code;
+        if (typeof type.detail === "string") detail = type.detail;
+        type = type.type || "Warning";
+      } else if (typeof type === "function") {
+        ctor = type;
+        code = undefined;
+        type = "Warning";
+      }
+      if (type === undefined) type = "Warning";
+      if (typeof code === "function") {
+        ctor = code;
+        code = undefined;
+      }
+      if (typeof type !== "string") throw new ERR_INVALID_ARG_TYPE("type", "string", type);
+      if (code !== undefined && typeof code !== "string") throw new ERR_INVALID_ARG_TYPE("code", "string", code);
+      if (typeof warning === "string") {
+        const message = warning;
+        warning = new Error(message);
+        warning.name = String(type || "Warning");
+        if (code !== undefined) warning.code = code;
+        if (detail !== undefined) warning.detail = detail;
+        if (typeof Error.captureStackTrace === "function") Error.captureStackTrace(warning, ctor || process.emitWarning);
+      } else if (!(warning instanceof Error)) {
+        throw new ERR_INVALID_ARG_TYPE("warning", ["Error", "string"], warning);
+      }
+      if (warning.name === "DeprecationWarning") {
+        if (process.noDeprecation) return;
+        if (process.throwDeprecation) throw warning;
+      }
+      process.nextTick(() => process.emit("warning", warning));
+    };
+    process.on("warning", (warning) => {
+      if (!(warning instanceof Error) || noWarnings()) return;
+      const isDeprecation = warning.name === "DeprecationWarning";
+      if (isDeprecation && process.noDeprecation) return;
+      const trace = process.traceProcessWarnings || (isDeprecation && process.traceDeprecation);
+      let msg = `(node:${process.pid}) `;
+      if (warning.code) msg += `[${warning.code}] `;
+      if (trace && warning.stack) {
+        msg += `${warning.stack}`;
+      } else {
+        msg += typeof warning.toString === "function" ? `${warning.toString()}` : Error.prototype.toString.call(warning);
+      }
+      if (typeof warning.detail === "string") msg += `\n${warning.detail}`;
+      if (!trace && !hintedTrace) {
+        hintedTrace = true;
+        msg += "\n(Use `node --trace-warnings ...` to show where the warning was created)";
+      }
+      try {
+        process.stderr.write(`${msg}\n`);
+      } catch {}
+    });
   }
   // Node's process.exit([code]) defaults to process.exitCode when code is omitted
   // (npm's exit-handler sets process.exitCode then calls process.exit()). The stub
@@ -1789,7 +1859,7 @@ export function createRuntime({
     loop.wakeNet();
   };
 
-  // Node v24's PUBLIC core module ids - the candidate set, not the answer. It is
+  // Node v26's PUBLIC core module ids - the candidate set, not the answer. It is
   // intersected with what we can actually serve (see listPublicBuiltins), so an
   // id we don't implement never reaches a caller. Internal (`internal/*`),
   // underscore-legacy (`_http_*`) and our non-core vendored extras (`semver`,
@@ -1798,7 +1868,7 @@ export function createRuntime({
   const NODE_PUBLIC_CORE_IDS = [
     "assert", "assert/strict", "async_hooks", "buffer", "child_process", "cluster",
     "console", "constants", "crypto", "dgram", "diagnostics_channel", "dns",
-    "dns/promises", "domain", "events", "fs", "fs/promises", "http", "http2",
+    "dns/promises", "domain", "events", "ffi", "fs", "fs/promises", "http", "http2",
     "https", "inspector", "inspector/promises", "module", "net", "os", "path",
     "path/posix", "path/win32", "perf_hooks", "process", "punycode", "querystring",
     "readline", "readline/promises", "repl", "sqlite", "stream", "stream/consumers",

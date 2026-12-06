@@ -377,6 +377,12 @@ export default function (exports, require, module, process, internalBinding, pri
     "ERR_ILLEGAL_CONSTRUCTOR",
     () => "Illegal constructor",
   );
+  // timers/promises' Scheduler methods guard their receiver with it.
+  const ERR_INVALID_THIS = makeNodeError(
+    TypeError,
+    "ERR_INVALID_THIS",
+    (type) => `Value of "this" must be of type ${type}`,
+  );
   const ERR_STREAM_ALREADY_FINISHED = makeNodeError(
     Error,
     "ERR_STREAM_ALREADY_FINISHED",
@@ -626,6 +632,7 @@ export default function (exports, require, module, process, internalBinding, pri
       ERR_METHOD_NOT_IMPLEMENTED,
       ERR_MULTIPLE_CALLBACK,
       ERR_ILLEGAL_CONSTRUCTOR,
+      ERR_INVALID_THIS,
       ERR_STREAM_ALREADY_FINISHED,
       ERR_STREAM_CANNOT_PIPE,
       ERR_STREAM_DESTROYED,

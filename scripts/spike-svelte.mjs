@@ -1,109 +1,73 @@
-// Spike (NETWORK): prove the Svelte template's Vite dev server boots + serves
-// in-VM. Mirrors the shipped `svelte-ts` template in
-// packages/studio/src/vv/templates.ts, pinned to Vite 7 + @sveltejs/vite-plugin-svelte@^6.
-// Vite 8 is avoided on purpose: its rolldown-wasm dep optimizer, combined with the
-// SSR optimize pass vite-plugin-svelte forces on boot, panics in-VM with "Access
-// tokio runtime failed in spawn" (the napi-rs tokio runtime is shut down after the
-// first/client bundle and never re-inits under wasi — a known upstream rolldown wasi
-// bug, rolldown#8747/#9134, that also hits StackBlitz). Vite 7 uses the esbuild
-// optimizer instead, which runs in-process via esbuild-inproc-patch.js. The entry
-// gate hits /src/App.svelte so the Svelte compiler runs. Run (Node 22+):
+// Spike (NETWORK): the Svelte template's Vite dev server boots, serves and runs BOTH
+// rolldown dep-optimize passes in-VM.
+//
+// WHY THE SECOND PASS IS THE POINT. This template was pinned to Vite 7 because on
+// Vite 8 + `@sveltejs/vite-plugin-svelte` 7 it runs an (ssr) dep-optimize pass on top
+// of the client one, and user config cannot turn it off. In-VM the second rolldown-wasm
+// bundle panicked with "Access tokio runtime failed in spawn": napi's tokio runtime is
+// a Rust static, shut down after the first bundle and never re-initialised under wasi,
+// so the dev server died (rolldown#8747, #9134; napi-rs#2847). Vite 7 sidestepped it by
+// using the esbuild optimizer. Rolldown fixed the lifecycle, so the template is on
+// Vite 8 + plugin 7 and this spike is what holds that.
+//
+// THE SECOND PASS IS INVISIBLE IN THE LOG. The dev server prints one `(client)`
+// optimize line and nothing for the ssr pass, so grepping output cannot tell a
+// two-pass run from a one-pass one, and a green run would be indistinguishable from
+// a lucky single pass. What the pass leaves behind is `node_modules/.vite/deps_ssr`,
+// which is a fact on disk, so that is the gate. Measured on rolldown 1.3.4: 58 entries
+// in `deps`, 75 in `deps_ssr`.
+//
+// IT WAS RUN AGAINST THE OLD BUILD, and the result is why this gate is here rather
+// than a comment. Installed back at the pinned pair, Vite 7.3.8 + plugin 6.2.4,
+// `.vite` holds `deps` (72 entries) and NO `deps_ssr`: the old build ran one pass, so
+// the assertion is red there and green here. Ember is the control for the other
+// candidate cause, since it is also on Vite 8 and also writes no `deps_ssr` (its
+// `@embroider/vite` configures no ssr environment), so the pass is not Vite 8 by
+// itself. Weigh that one as the weaker reading it is: the probe behind it watched the
+// client optimize land and never got a 200 out of `/`, which is expected for a
+// `keepPreviewPrefix` template but means it saw less than this gate does.
+// What this does NOT separate is plugin 7 from Vite 8's ssr environment as the
+// thing that introduces it: the two versions peer-lock to each other and move
+// together, so nothing here can tell them apart, and the claim stops at "on the pair
+// the template ships, both passes run".
+//
+// HONEST LIMIT. None of that is a run against the PANIC, which was upstream's and is
+// fixed, so no build on hand reproduces it. A future rolldown that regressed the
+// lifecycle would still be caught, since a second bundle that panics writes no
+// directory.
+//
+// It uses the SHIPPED template bytes (lib/shipped-templates.mjs), like spike-react.
+// It could not while the template was pinned to Vite 7, because the spike deliberately
+// differed from it; that is over, so the copy is gone with the pin.
+//
+// Run (Node 22+, needs network for npm; see spike-vite-lib.mjs for setup):
 //   node scripts/spike-svelte.mjs
 
 import { runViteSpike } from "./spike-vite-lib.mjs";
+import { loadShippedTemplates } from "./lib/shipped-templates.mjs";
 
-const INDEX_CSS = `:root { font-family: system-ui, sans-serif; }
-body { margin: 0; display: grid; place-items: center; min-height: 100vh; }
-.card { padding: 2em; }
-button { border-radius: 8px; border: 1px solid transparent; padding: 0.6em 1.2em; cursor: pointer; }
-`;
+const svelte = (await loadShippedTemplates()).find((t) => t.manifest.id === "svelte-ts");
+if (!svelte) {
+  console.error("No `svelte-ts` template in packages/studio/src/vv/templates.ts. Did its id change?");
+  process.exit(2);
+}
 
 const ok = await runViteSpike({
   name: "Svelte",
   dir: "/svelte",
   templateId: "svelte-ts",
+  files: svelte.files,
   entryModule: "/src/App.svelte",
   titleMarker: /Vite \+ Svelte/,
-  files: {
-    "package.json": `{
-  "name": "vite-svelte-ts",
-  "private": true,
-  "version": "0.0.0",
-  "type": "module",
-  "scripts": {
-    "dev": "vite",
-    "build": "vite build",
-    "preview": "vite preview"
-  },
-  "devDependencies": {
-    "@sveltejs/vite-plugin-svelte": "^6.0.0",
-    "svelte": "^5.0.0",
-    "vite": "^7.0.0",
-    "svelte-check": "^4.0.0",
-    "typescript": "^5.7.0"
-  }
-}
-`,
-    "vite.config.js": `import { defineConfig } from 'vite'
-import { svelte } from '@sveltejs/vite-plugin-svelte'
-
-export default defineConfig({
-  plugins: [svelte()],
-})
-`,
-    "svelte.config.js": `import { vitePreprocess } from '@sveltejs/vite-plugin-svelte'
-
-export default {
-  preprocess: vitePreprocess(),
-}
-`,
-    "index.html": `<!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Vite + Svelte</title>
-  </head>
-  <body>
-    <div id="app"></div>
-    <script type="module" src="/src/main.ts"></script>
-  </body>
-</html>
-`,
-    "src/index.css": INDEX_CSS,
-    "src/main.ts": `import './index.css'
-import App from './App.svelte'
-import { mount } from 'svelte'
-
-const app = mount(App, { target: document.getElementById('app') })
-
-export default app
-`,
-    "src/App.svelte": `<script lang="ts">
-  let count = $state(0)
-</script>
-
-<h1>Vite + Svelte + TS</h1>
-<div class="card">
-  <button onclick={() => count++}>count is {count}</button>
-  <p>Edit <code>src/App.svelte</code> and save to test HMR</p>
-</div>
-<p>Running inside Vivari — a real Vite dev server in your browser.</p>
-`,
-    "tsconfig.json": `{
-  "compilerOptions": {
-    "target": "ES2022",
-    "module": "ESNext",
-    "lib": ["ES2022", "DOM", "DOM.Iterable"],
-    "moduleResolution": "bundler",
-    "skipLibCheck": true,
-    "noEmit": true,
-    "strict": true,
-    "verbatimModuleSyntax": true
-  },
-  "include": ["src"]
-}
-`,
+  extraChecks: async ({ pollDir }) => {
+    const ssr = await pollDir("node_modules/.vite/deps_ssr");
+    return [
+      {
+        label: "the (ssr) optimize pass ran too, so this is the two-pass path",
+        ok: ssr.length > 0,
+        detail: `${ssr.length} entries in .vite/deps_ssr`,
+      },
+    ];
   },
 });
 

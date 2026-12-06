@@ -355,10 +355,12 @@ function rgbToHsl(r, g, b) {
 // ---- ANSI colour depth ------------------------------------------------------
 // Bun.color(x, "ansi") "detects the color depth of stdout from environment
 // variables" and returns "" when stdout supports no colour at all. Vivari's
-// terminal is virtual, so what it claims is a choice, not an observation — and the
-// runtime has ALREADY made that choice once, in node/internal/util/colors.js,
-// which is the hook util.styleText consults. Reusing that precedence verbatim
-// keeps Bun.color and util.styleText from disagreeing about whether colour is on:
+// terminal is virtual, so what it claims is a choice, not an observation. The
+// order below is Bun's own, checked against bun 1.3.14 with stdout piped: NO_COLOR
+// beats FORCE_COLOR. It is NOT node:util's order any more. util.styleText runs
+// Node 26's vendored internal/tty, where FORCE_COLOR wins and NO_COLOR is ignored
+// with a warning, so with both variables set the two disagree, as they do between
+// real Bun and real Node 26. With only one of them set they agree:
 //
 //   1. NO_COLOR / NODE_DISABLE_COLORS set, or TERM=dumb  -> no colour, "" is returned
 //   2. FORCE_COLOR set                                   -> ""/"1"/"2"/"3"/"true" on
@@ -377,9 +379,9 @@ export function ansiColorDepth(env, stdout) {
   const e = env || {};
   if (e.NODE_DISABLE_COLORS !== undefined || e.NO_COLOR !== undefined || e.TERM === "dumb") return 0;
   if (e.FORCE_COLOR !== undefined) {
-    // The ON/OFF half of this must match colors.js's shouldColorize() value-for-
-    // value, or util.styleText and Bun.color disagree on a nonsense FORCE_COLOR.
-    // That list is exactly "", "1", "2", "3" and "true"; everything else is off.
+    // The ON/OFF half matches internal/tty's getColorDepth() value-for-value, so
+    // util.styleText and Bun.color agree on a nonsense FORCE_COLOR: "", "1", "2",
+    // "3" and "true" are on, everything else is off.
     const f = String(e.FORCE_COLOR);
     if (f === "1" || f === "true") return 4;
     if (f === "2") return 8;

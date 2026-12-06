@@ -36,7 +36,7 @@ console.log("\n1) the sweep, against a rebuilt Chrome worker global");
   const scope = makeBrowserRealm();
   const captured = captureHostRealm(scope);
   // The runtime installs its own globals AFTER capture — they must be untouchable.
-  scope.process = { platform: "linux", version: "v22.23.2", env: {} };
+  scope.process = { platform: "linux", version: "v26.14.0", env: {} };
   scope.Buffer = "runtime:Buffer";
   scope.__ocfetch = "runtime:__ocfetch";
   scope.fs = "runtime:fs";
@@ -110,9 +110,9 @@ console.log("\n2) navigator says node, not Chrome");
 {
   const scope = makeBrowserRealm();
   const captured = captureHostRealm(scope);
-  scope.process = { platform: "linux", version: "v22.23.2", env: {} };
+  scope.process = { platform: "linux", version: "v26.14.0", env: {} };
   sealGuestRealm(scope, captured);
-  check("userAgent is Node's", scope.navigator.userAgent === "Node.js/22", scope.navigator.userAgent);
+  check("userAgent is Node's", scope.navigator.userAgent === "Node.js/26", scope.navigator.userAgent);
   check("hardwareConcurrency passes the real core count through", scope.navigator.hardwareConcurrency === 384);
   check("no serviceWorker/permissions/usb surface", scope.navigator.serviceWorker === undefined && scope.navigator.usb === undefined);
 }
@@ -122,7 +122,7 @@ console.log("\n3) a bun guest gets Bun's globals back, inert");
   const scope = makeBrowserRealm();
   const captured = captureHostRealm(scope);
   const written = [];
-  scope.process = { platform: "linux", version: "v22.23.2", env: {}, stderr: { write: (s) => written.push(s) } };
+  scope.process = { platform: "linux", version: "v26.14.0", env: {}, stderr: { write: (s) => written.push(s) } };
   sealGuestRealm(scope, captured);
   scope.Bun = { version: "1.3.14" };
   installBunRealm(scope, captured);

@@ -8,7 +8,7 @@
 // Node's error codes. The two modules share one engine per process.
 //
 // The behaviour was not read off the docs. Each rule below was measured against a real
-// node:sqlite (Node 24.21) and scripts/spike-node-sqlite.mjs replays the same script on
+// node:sqlite (Node 26.14) and scripts/spike-node-sqlite.mjs replays the same script on
 // both and compares the transcripts, so a rule that drifts is a red gate rather than a
 // comment. The non-obvious ones, because each is the opposite of bun:sqlite's:
 //
@@ -28,7 +28,7 @@
 //
 // WHAT IS NOT HERE, AND SAYS SO. Extensions (no dlopen in a tab, and the build omits
 // the loader), sessions and changesets (the engine has them; this binding does not wire
-// them yet), backup() and setAuthorizer(). Each throws naming the API and the reason.
+// them yet), backup(), setAuthorizer() and createModule(). Each throws naming the API and the reason.
 // WAL is accepted and answered truthfully: SQLite reports the journal mode actually in
 // effect, which is "delete", because the VFS has no shared memory. Unlike bun:sqlite
 // this does not print a warning: the main caller here is pnpm, which asks for WAL on
@@ -71,7 +71,7 @@ const INT64_MAX = 2n ** 63n - 1n;
 const MAX_SAFE = BigInt(Number.MAX_SAFE_INTEGER);
 const MIN_SAFE = BigInt(Number.MIN_SAFE_INTEGER);
 
-// Node's public table, verbatim (sqlite.constants on Node 24.21).
+// Node's public table, verbatim (sqlite.constants on Node 26.14).
 export const SQLITE_CONSTANTS = Object.freeze({
   SQLITE_CHANGESET_OMIT: 0,
   SQLITE_CHANGESET_REPLACE: 1,
@@ -173,7 +173,8 @@ function checkBool(value, name) {
  * throws Node's error for that value.
  */
 export function classifyBind(value, index) {
-  if (value === null) return { kind: "null" };
+  // Node 26 binds undefined as NULL; 24 refused it.
+  if (value === null || value === undefined) return { kind: "null" };
   const t = typeof value;
   if (t === "number") return { kind: "double", value };
   if (t === "string") return { kind: "text", value };
@@ -403,11 +404,13 @@ export function createSqliteBinding(getHost) {
     return dispatch;
   }
 
-  // ---- StatementSync -------------------------------------------------------------------
+  // ---- Statement -------------------------------------------------------------------------
 
   let constructing = false;
 
-  class StatementSync {
+  // Node 26 renamed the classes to Database / Statement and kept the Sync names
+  // as aliases (DEP0210, DEP0211). Both are exported below.
+  class Statement {
     constructor() {
       if (!constructing) throw nodeError(Error, "ERR_ILLEGAL_CONSTRUCTOR", "Illegal constructor");
       constructing = false;
@@ -415,6 +418,10 @@ export function createSqliteBinding(getHost) {
 
     _check() {
       if (!this._pStmt || !this._db._pDb) throw invalidState("statement has been finalized");
+    }
+
+    [Symbol.dispose]() {
+      this._finalize();
     }
 
     _finalize() {
@@ -659,7 +666,7 @@ export function createSqliteBinding(getHost) {
 
   function makeStatement(db, pStmt) {
     constructing = true;
-    const stmt = new StatementSync();
+    const stmt = new Statement();
     hidden(stmt, {
       _db: db,
       _pStmt: pStmt,
@@ -1080,17 +1087,23 @@ export function createSqliteBinding(getHost) {
       this._checkOpen();
       throw unimplemented("DatabaseSync.prototype.setAuthorizer", "authorizer callbacks are not wired up yet.");
     }
+
+    // New in Node 26: JavaScript virtual tables. Not wired up.
+    createModule() {
+      this._checkOpen();
+      throw unimplemented("DatabaseSync.prototype.createModule", "virtual table modules are not wired up yet.");
+    }
   }
 
   // A class constructor called without `new` throws V8's own TypeError before any of
   // its code runs, and Node's is ERR_CONSTRUCT_CALL_REQUIRED, so the public constructor
   // is a function that checks and then builds the class.
-  function DatabaseSync(path, options) {
+  function Database(path, options) {
     if (!new.target) throw nodeError(TypeError, "ERR_CONSTRUCT_CALL_REQUIRED", "Cannot call constructor without `new`");
     return Reflect.construct(DatabaseSyncImpl, [path, options], new.target);
   }
-  DatabaseSync.prototype = DatabaseSyncImpl.prototype;
-  Object.defineProperty(DatabaseSync.prototype, "constructor", { value: DatabaseSync, writable: true, configurable: true });
+  Database.prototype = DatabaseSyncImpl.prototype;
+  Object.defineProperty(Database.prototype, "constructor", { value: Database, writable: true, configurable: true });
 
   function readFunctionOptions(options) {
     const o = {};
@@ -1169,8 +1182,10 @@ export function createSqliteBinding(getHost) {
   }
 
   return {
-    DatabaseSync,
-    StatementSync,
+    Database,
+    DatabaseSync: Database,
+    Statement,
+    StatementSync: Statement,
     Session,
     constants: SQLITE_CONSTANTS,
     backup,

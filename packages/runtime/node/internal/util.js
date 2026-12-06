@@ -57,6 +57,10 @@ export default function (exports, require, module, process, internalBinding, pri
     return undefined;
   }
 
+  // `id` is a module id whose named export `key` becomes the property, or (Node
+  // 26) a map from each key to a module id whose WHOLE exports are the value —
+  // lib/stream.js uses that form for Duplex/Transform/PassThrough/compose. Same
+  // contract as node_util.cc's DefineLazyProperties.
   function defineLazyProperties(target, id, keys, enumerable = true) {
     for (const key of keys) {
       let cached;
@@ -66,7 +70,7 @@ export default function (exports, require, module, process, internalBinding, pri
         enumerable,
         get() {
           if (!loaded) {
-            cached = require(id)[key];
+            cached = typeof id === "string" ? require(id)[key] : require(id[key]);
             loaded = true;
           }
           return cached;
@@ -224,7 +228,48 @@ export default function (exports, require, module, process, internalBinding, pri
     while (Date.now() < end);
   };
 
+  // Once per feature, as upstream (Node 26's zlib zip API calls it).
+  const experimentalWarnings = new Set();
+  function emitExperimentalWarning(feature, messagePrefix, code, ctor) {
+    if (experimentalWarnings.has(feature)) return;
+    experimentalWarnings.add(feature);
+    let msg = `${feature} is an experimental feature and might change at any time`;
+    if (messagePrefix) msg = messagePrefix + msg;
+    process.emitWarning(msg, "ExperimentalWarning", code, ctor);
+  }
+
+  // Upstream's WeakReference: a WeakRef that holds its target strongly while
+  // incRef'd. diagnostics_channel keeps channels in a map of these so a channel
+  // with subscribers cannot be collected.
+  class WeakReference {
+    #weak = null;
+    // eslint-disable-next-line no-unused-private-class-members
+    #strong = null;
+    #refCount = 0;
+    constructor(object) {
+      this.#weak = new WeakRef(object);
+    }
+    incRef() {
+      this.#refCount++;
+      if (this.#refCount === 1) {
+        const derefed = this.#weak.deref();
+        if (derefed !== undefined) this.#strong = derefed;
+      }
+      return this.#refCount;
+    }
+    decRef() {
+      this.#refCount--;
+      if (this.#refCount === 0) this.#strong = null;
+      return this.#refCount;
+    }
+    get() {
+      return this.#weak.deref();
+    }
+  }
+
   module.exports = {
+    WeakReference,
+    emitExperimentalWarning,
     isWindows,
     isMacOS,
     getLazy,

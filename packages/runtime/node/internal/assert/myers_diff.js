@@ -1,13 +1,7 @@
-// VENDORED from Node.js — lib/internal/assert/myers_diff.js
-// Source: https://github.com/nodejs/node/blob/v24.18.0/lib/internal/assert/myers_diff.js
-// PROVENANCE (honest): the repo pins v24.18.0, but this sandbox has no network.
-// The body below is the v22.23.2 builtin source (read out of a local Node via
-// process.binding('natives')) — the newest tree reachable here. Re-diff against
-// v24.18.0 when a network-capable checkout is available.
-// Pulled in by internal/util/diff (util.diff). Depends only on internal/errors
-// + internal/util/colors, both already registered.
+// VENDORED VERBATIM from Node.js v26.14.0 — lib/internal/assert/myers_diff.js
+// Source: https://github.com/nodejs/node/blob/v26.14.0/lib/internal/assert/myers_diff.js
 // Wrapped as a builtin factory. Runs unmodified over our internalBinding layer (Path B).
-// Do not edit the body.
+// Do not edit the body. Regenerate with: node scripts/vendor-node-lib.mjs
 export default function (exports, require, module, process, internalBinding, primordials) {
 'use strict';
 

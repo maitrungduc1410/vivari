@@ -9,6 +9,7 @@
 // Async-context propagation across awaits is best-effort (not tracked).
 export default function (exports, require, module, process, internalBinding, primordials) {
   "use strict";
+  const RunScope = require("internal/async_local_storage/run_scope");
 
   // Minted by internalBinding('symbols') rather than here, so the vendored modules
   // that read them from the binding (internal/blocklist.js) and the ones that read
@@ -224,6 +225,11 @@ export default function (exports, require, module, process, internalBinding, pri
     enterWith(store) {
       this._current = store;
     }
+    // Node 26: enter `store` until the returned scope is disposed (`using`).
+    // diagnostics_channel's runStores() enters bound stores this way.
+    withScope(store) {
+      return new RunScope(this, store);
+    }
     disable() {
       this._enabled = false;
       this._current = undefined;
@@ -252,7 +258,17 @@ export default function (exports, require, module, process, internalBinding, pri
     }
   }
 
-  const AsyncLocalStorage = HostAsyncLocalStorage || AsyncLocalStoragePolyfill;
+  // A host older than Node 26 has no withScope(); add it on a subclass rather
+  // than on the host's own prototype, which the host realm still uses.
+  const HostWithScope =
+    HostAsyncLocalStorage && typeof HostAsyncLocalStorage.prototype.withScope !== "function"
+      ? class AsyncLocalStorage extends HostAsyncLocalStorage {
+          withScope(store) {
+            return new RunScope(this, store);
+          }
+        }
+      : HostAsyncLocalStorage;
+  const AsyncLocalStorage = HostWithScope || AsyncLocalStoragePolyfill;
 
   module.exports = {
     AsyncResource,
@@ -265,6 +281,9 @@ export default function (exports, require, module, process, internalBinding, pri
     triggerAsyncId: () => 0,
     executionAsyncResource: () => ({}),
     createHook: () => ({ enable() { return this; }, disable() { return this; } }),
+    // createHook() above never enables anything, so no hook can be active.
+    // Node 26's end-of-stream asks before capturing an async context.
+    enabledHooksExist: () => false,
     symbols: { owner_symbol, async_id_symbol, trigger_async_id_symbol },
     // Runtime-internal: on the polyfill (browser) path the runtime calls this AFTER
     // it has installed its own timer globals (loop.setTimeout/setImmediate/…) so the

@@ -1,5 +1,5 @@
-// VENDORED VERBATIM from Node.js v24.18.0 — lib/internal/streams/duplexify.js
-// Source: https://github.com/nodejs/node/blob/v24.18.0/lib/internal/streams/duplexify.js
+// VENDORED VERBATIM from Node.js v26.14.0 — lib/internal/streams/duplexify.js
+// Source: https://github.com/nodejs/node/blob/v26.14.0/lib/internal/streams/duplexify.js
 // Wrapped as a builtin factory. Runs unmodified over our internalBinding layer (Path B).
 // Do not edit the body.
 export default function (exports, require, module, process, internalBinding, primordials) {
@@ -108,6 +108,8 @@ module.exports = function duplexify(body, name) {
     const then = value?.then;
     if (typeof then === 'function') {
       let d;
+      // Tracks whether writable final() has started.
+      let finalized = false;
 
       const promise = FunctionPrototypeCall(
         then,
@@ -115,6 +117,12 @@ module.exports = function duplexify(body, name) {
         (val) => {
           if (val != null) {
             throw new ERR_INVALID_RETURN_VALUE('nully', 'body', val);
+          }
+          // The async function returned without (fully) consuming the input.
+          // Destroy the duplex so that pipeline propagates destruction
+          // upstream. See https://github.com/nodejs/node/issues/55077.
+          if (!finalized) {
+            destroyer(d);
           }
         },
         (err) => {
@@ -128,6 +136,7 @@ module.exports = function duplexify(body, name) {
         readable: false,
         write,
         final(cb) {
+          finalized = true;
           final(async () => {
             try {
               await promise;
@@ -392,5 +401,4 @@ function _duplexify(pair) {
 
   return d;
 }
-
 }

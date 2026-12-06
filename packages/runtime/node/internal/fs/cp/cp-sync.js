@@ -1,31 +1,25 @@
-// DERIVED from Node.js — lib/internal/fs/cp/cp-sync.js
-// Upstream: https://github.com/nodejs/node/blob/v24.18.0/lib/internal/fs/cp/cp-sync.js
-// PROVENANCE (honest): the repo pins v24.18.0, but this sandbox has no network.
-// The body is the v22.23.2 builtin source (read out of a local Node via
-// process.binding('natives')).
+// DERIVED from Node.js v26.14.0 — lib/internal/fs/cp/cp-sync.js
+// Source: https://github.com/nodejs/node/blob/v26.14.0/lib/internal/fs/cp/cp-sync.js
 //
 // NOT verbatim: the three helpers upstream calls on the native fs binding
 // (cpSyncCheckPaths / cpSyncOverrideFile / cpSyncCopyDir) are implemented here in
-// JS instead, marked `VIVARI DELTA`. Before that, `fs.cpSync` threw
-// ERR_METHOD_NOT_IMPLEMENTED and `fsPromises.cp` threw with it, since
-// lib/fs/promises.js wires `cp: wrap('cpSync')`. Gated by scripts/spike-fs-cp.mjs
-// against the host's real Node, case by case.
+// JS instead, marked `VIVARI DELTA`. Without them `fs.cpSync` throws
+// ERR_METHOD_NOT_IMPLEMENTED and `fsPromises.cp` inherits it. Gated by
+// scripts/spike-fs-cp.mjs against the host's real Node, case by case.
+// Everything outside the marked hunks is upstream's body. Not in
+// scripts/vendor-node-lib.mjs's MANIFEST: a refresh re-applies the delta by hand.
 // Wrapped as a builtin factory.
 export default function (exports, require, module, process, internalBinding, primordials) {
 'use strict';
 
 // This file is a modified version of the fs-extra's copySync method.
 
+const fsBinding = internalBinding('fs');
 const { isSrcSubdir } = require('internal/fs/cp/cp');
 const { codes: {
-  ERR_FS_CP_DIR_TO_NON_DIR,
   ERR_FS_CP_EEXIST,
   ERR_FS_CP_EINVAL,
-  ERR_FS_CP_FIFO_PIPE,
-  ERR_FS_CP_NON_DIR_TO_DIR,
-  ERR_FS_CP_SOCKET,
   ERR_FS_CP_SYMLINK_TO_SUBDIRECTORY,
-  ERR_FS_EISDIR,
   ERR_INVALID_RETURN_VALUE,
 } } = require('internal/errors');
 const {
@@ -33,8 +27,6 @@ const {
     errno: {
       EEXIST,
       EINVAL,
-      EISDIR,
-      ENOTDIR,
     },
   },
 } = internalBinding('constants');
@@ -54,7 +46,6 @@ const {
   dirname,
   isAbsolute,
   join,
-  parse,
   resolve,
 } = require('path');
 const { isPromise } = require('util/types');
@@ -85,6 +76,16 @@ const { isPromise } = require('util/types');
 // the sync refusal is an upstream bug, not a contract. We copy the file. The spike
 // asserts BOTH sides of that, so if Node ever fixes it the divergence is reported
 // as obsolete rather than quietly kept.
+const { codes: {
+  ERR_FS_CP_DIR_TO_NON_DIR,
+  ERR_FS_CP_FIFO_PIPE,
+  ERR_FS_CP_NON_DIR_TO_DIR,
+  ERR_FS_CP_SOCKET,
+  ERR_FS_EISDIR,
+} } = require('internal/errors');
+const { os: { errno: { EISDIR, ENOTDIR } } } = internalBinding('constants');
+const { parse } = require('path');
+
 function cpSyncCheckPaths(src, dest, dereference, recursive) {
   const statFn = dereference ? statSync : lstatSync;
   // No `throwIfNoEntry: false` here on purpose: a missing source is an ENOENT from
@@ -216,7 +217,7 @@ function cpSyncFn(src, dest, opts) {
     if (!shouldCopy) return;
   }
 
-  cpSyncCheckPaths(src, dest, opts.dereference, opts.recursive);
+  cpSyncCheckPaths(src, dest, opts.dereference, opts.recursive); // VIVARI DELTA
 
   return getStats(src, dest, opts);
 }
@@ -246,7 +247,7 @@ function onFile(srcStat, destStat, src, dest, opts) {
   if (!destStat) return copyFile(srcStat, src, dest, opts);
 
   if (opts.force) {
-    return cpSyncOverrideFile(src, dest, opts.mode, opts.preserveTimestamps);
+    return cpSyncOverrideFile(src, dest, opts.mode, opts.preserveTimestamps); // VIVARI DELTA
   }
 
   if (opts.errorOnExist) {
@@ -297,6 +298,15 @@ function setDestTimestamps(src, dest) {
 // TODO(@anonrig): Move this function to C++.
 function onDir(srcStat, destStat, src, dest, opts) {
   if (!destStat) return copyDir(src, dest, opts, true, srcStat.mode);
+  if (opts.errorOnExist && !opts.force) {
+    throw new ERR_FS_CP_EEXIST({
+      message: `${dest} already exists`,
+      path: dest,
+      syscall: 'cp',
+      errno: EEXIST,
+      code: 'EEXIST',
+    });
+  }
   return copyDir(src, dest, opts);
 }
 
@@ -334,6 +344,9 @@ function copyDir(src, dest, opts, mkDir, srcMode) {
   } finally {
     dir.closeSync();
 
+    if (opts.preserveTimestamps) {
+      setDestTimestamps(src, dest);
+    }
     if (srcMode !== undefined) {
       setDestMode(dest, srcMode);
     }
@@ -346,8 +359,10 @@ function onLink(destStat, src, dest, verbatimSymlinks) {
   if (!verbatimSymlinks && !isAbsolute(resolvedSrc)) {
     resolvedSrc = resolve(dirname(src), resolvedSrc);
   }
+  const srcIsDir = fsBinding.internalModuleStat(src) === 1;
+  const symlinkType = srcIsDir ? 'dir' : 'file';
   if (!destStat) {
-    return symlinkSync(resolvedSrc, dest);
+    return symlinkSync(resolvedSrc, dest, symlinkType);
   }
   let resolvedDest;
   try {
@@ -357,14 +372,15 @@ function onLink(destStat, src, dest, verbatimSymlinks) {
     // Windows may throw UNKNOWN error. If dest already exists,
     // fs throws error anyway, so no need to guard against it here.
     if (err.code === 'EINVAL' || err.code === 'UNKNOWN') {
-      return symlinkSync(resolvedSrc, dest);
+      return symlinkSync(resolvedSrc, dest, symlinkType);
     }
     throw err;
   }
   if (!isAbsolute(resolvedDest)) {
     resolvedDest = resolve(dirname(dest), resolvedDest);
   }
-  if (isSrcSubdir(resolvedSrc, resolvedDest)) {
+
+  if (srcIsDir && isSrcSubdir(resolvedSrc, resolvedDest)) {
     throw new ERR_FS_CP_EINVAL({
       message: `cannot copy ${resolvedSrc} to a subdirectory of self ` +
           `${resolvedDest}`,
@@ -386,12 +402,12 @@ function onLink(destStat, src, dest, verbatimSymlinks) {
       code: 'EINVAL',
     });
   }
-  return copyLink(resolvedSrc, dest);
+  return copyLink(resolvedSrc, dest, symlinkType);
 }
 
-function copyLink(resolvedSrc, dest) {
+function copyLink(resolvedSrc, dest, symlinkType) {
   unlinkSync(dest);
-  return symlinkSync(resolvedSrc, dest);
+  return symlinkSync(resolvedSrc, dest, symlinkType);
 }
 
 module.exports = { cpSyncFn };

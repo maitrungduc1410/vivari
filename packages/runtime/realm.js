@@ -53,7 +53,7 @@
 // change the realm for the runtime as well.
 //
 // WHAT IS ALLOWED IS A LIST, AND THE LIST IS THE MEASUREMENT.
-// The allowlist below is the set of names a real Node 22 process has, recorded
+// The allowlist below is the set of names a real Node 26 process has, recorded
 // from the binary (scripts/record-realm-globals.mjs). Anything the host realm has
 // that is not on it goes. This fails CLOSED: a browser that ships a new global
 // next year hides it without anyone noticing, which is the right default for a
@@ -66,44 +66,43 @@
 import { shimMessage } from "./builtins/bun-unsupported.js";
 import { installV8StackCompat, formatUncaught } from "./error-stack.js";
 
-// The globals of a real `node` (v22.23.2), recorded from the binary itself.
+// The globals of a real `node` (v26.14.0), recorded from the binary itself.
 // Regenerate with: node scripts/record-realm-globals.mjs --node
 const NODE_GLOBALS = [
-  "AbortController", "AbortSignal", "AggregateError", "Array", "ArrayBuffer", "Atomics",
-  "BigInt", "BigInt64Array", "BigUint64Array", "Blob", "Boolean", "BroadcastChannel",
-  "Buffer", "ByteLengthQueuingStrategy", "CompressionStream", "CountQueuingStrategy",
-  "Crypto", "CryptoKey", "CustomEvent", "DOMException", "DataView", "Date",
-  "DecompressionStream", "Error", "EvalError", "Event", "EventTarget", "File",
-  "FinalizationRegistry", "Float32Array", "Float64Array", "FormData", "Function", "Headers",
+  "AbortController", "AbortSignal", "AggregateError", "Array", "ArrayBuffer",
+  "AsyncDisposableStack", "Atomics", "BigInt", "BigInt64Array", "BigUint64Array", "Blob",
+  "Boolean", "BroadcastChannel", "Buffer", "ByteLengthQueuingStrategy", "CloseEvent",
+  "CompressionStream", "CountQueuingStrategy", "Crypto", "CryptoKey", "CustomEvent",
+  "DOMException", "DataView", "Date", "DecompressionStream", "DisposableStack", "Error",
+  "ErrorEvent", "EvalError", "Event", "EventTarget", "File", "FinalizationRegistry",
+  "Float16Array", "Float32Array", "Float64Array", "FormData", "Function", "Headers",
   "Infinity", "Int16Array", "Int32Array", "Int8Array", "Intl", "Iterator", "JSON", "Map",
   "Math", "MessageChannel", "MessageEvent", "MessagePort", "NaN", "Navigator", "Number",
   "Object", "Performance", "PerformanceEntry", "PerformanceMark", "PerformanceMeasure",
   "PerformanceObserver", "PerformanceObserverEntryList", "PerformanceResourceTiming",
-  "Promise", "Proxy", "RangeError", "ReadableByteStreamController", "ReadableStream",
-  "ReadableStreamBYOBReader", "ReadableStreamBYOBRequest", "ReadableStreamDefaultController",
-  "ReadableStreamDefaultReader", "ReferenceError", "Reflect", "RegExp", "Request", "Response",
-  "Set", "SharedArrayBuffer", "String", "SubtleCrypto", "Symbol", "SyntaxError",
+  "Promise", "Proxy", "QuotaExceededError", "RangeError", "ReadableByteStreamController",
+  "ReadableStream", "ReadableStreamBYOBReader", "ReadableStreamBYOBRequest",
+  "ReadableStreamDefaultController", "ReadableStreamDefaultReader", "ReferenceError",
+  "Reflect", "RegExp", "Request", "Response", "Set", "SharedArrayBuffer", "Storage",
+  "String", "SubtleCrypto", "SuppressedError", "Symbol", "SyntaxError", "Temporal",
   "TextDecoder", "TextDecoderStream", "TextEncoder", "TextEncoderStream", "TransformStream",
-  "TransformStreamDefaultController", "TypeError", "URIError", "URL", "URLSearchParams",
-  "Uint16Array", "Uint32Array", "Uint8Array", "Uint8ClampedArray", "WeakMap", "WeakRef",
-  "WeakSet", "WebAssembly", "WebSocket", "WritableStream", "WritableStreamDefaultController",
-  "WritableStreamDefaultWriter", "__defineGetter__", "__defineSetter__", "__lookupGetter__",
-  "__lookupSetter__", "__proto__", "atob", "btoa", "clearImmediate", "clearInterval",
-  "clearTimeout", "console", "constructor", "crypto", "decodeURI", "decodeURIComponent",
-  "encodeURI", "encodeURIComponent", "escape", "eval", "fetch", "global", "globalThis",
-  "hasOwnProperty", "isFinite", "isNaN", "isPrototypeOf", "navigator", "parseFloat",
-  "parseInt", "performance", "process", "propertyIsEnumerable", "queueMicrotask",
-  "setImmediate", "setInterval", "setTimeout", "structuredClone", "toLocaleString",
-  "toString", "undefined", "unescape", "valueOf",
+  "TransformStreamDefaultController", "TypeError", "URIError", "URL", "URLPattern",
+  "URLSearchParams", "Uint16Array", "Uint32Array", "Uint8Array", "Uint8ClampedArray",
+  "WeakMap", "WeakRef", "WeakSet", "WebAssembly", "WebSocket", "WritableStream",
+  "WritableStreamDefaultController", "WritableStreamDefaultWriter", "__defineGetter__",
+  "__defineSetter__", "__lookupGetter__", "__lookupSetter__", "__proto__", "atob", "btoa",
+  "clearImmediate", "clearInterval", "clearTimeout", "console", "constructor", "crypto",
+  "decodeURI", "decodeURIComponent", "encodeURI", "encodeURIComponent", "escape", "eval",
+  "fetch", "global", "globalThis", "hasOwnProperty", "isFinite", "isNaN", "isPrototypeOf",
+  "localStorage", "navigator", "parseFloat", "parseInt", "performance", "process",
+  "propertyIsEnumerable", "queueMicrotask", "sessionStorage", "setImmediate", "setInterval",
+  "setTimeout", "structuredClone", "toLocaleString", "toString", "undefined", "unescape",
+  "valueOf",
 ];
 
 // Names the recorded Node lacks that are kept anyway, each for one stated reason.
 // Anything added here is a hole in the sweep, so the reason has to be a real one.
 const KEEP = [
-  // A LANGUAGE feature, not a platform one. Hiding these would make a guest
-  // targeting a newer runtime fail on syntax the engine happily supports, and no
-  // Node/Bun program can tell "the browser gave me this" from "my engine is new".
-  "AsyncDisposableStack", "DisposableStack", "Float16Array", "SuppressedError", "URLPattern",
   // The worker shell installs `self` deliberately as a writable own property
   // (process-worker.ts explains why: third-party shims assign to it). Bun has a
   // global `self` too, so this is Bun-accurate and only Node-inaccurate.
@@ -117,6 +116,10 @@ const REPLACE = [
   // listener form. Bun gets its own back below; a node guest is meant to have none.
   "postMessage", "onmessage", "onerror", "addEventListener", "removeEventListener",
   "dispatchEvent",
+  // Node 26 has Web Storage globals, backed by --localstorage-file. A browser
+  // window has them too, backed by the ORIGIN: the Studio's own storage. A
+  // worker has none today, but if a host ever exposes one it must not reach a guest.
+  "localStorage", "sessionStorage",
   // Chrome's WorkerNavigator: a full browser user-agent string, plus a
   // `serviceWorker`/`permissions`/`usb` surface. Replaced with the small object
   // Node and Bun actually expose.
@@ -254,7 +257,7 @@ function installNavigator(scope, captured, flavor) {
   }
   const platform =
     (scope.process && scope.process.platform === "win32" && "Win32") || "Linux x86_64";
-  const version = (scope.process && scope.process.version) || "v22.0.0";
+  const version = (scope.process && scope.process.version) || "v26.0.0";
   const nav =
     flavor === "bun"
       ? { userAgent: "Bun/" + bunVersion(scope), platform, hardwareConcurrency: cores }

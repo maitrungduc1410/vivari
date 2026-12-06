@@ -20,6 +20,8 @@
 //   new BlockList()
 //     .addAddress(saHandle) / .addRange(startHandle, endHandle) → false if reversed
 //     .addSubnet(saHandle, prefix) / .check(saHandle) / .getRules()
+//     .addAddresses / .remove{Address,Range,Subnet} / .clear / .getSize /
+//     .checkString(address, af)                                   (Node 26)
 
 import { formatIPv4, formatIPv6, parseIPv4, parseIPv6 } from "./ip.js";
 
@@ -99,6 +101,55 @@ export function createBlockListBindings() {
 
     addSubnet(sa, prefix) {
       this.rules.unshift({ kind: "Subnet", af: sa.af, bytes: sa.bytes, prefix: prefix | 0 });
+    }
+
+    // Node 26 additions. Node 26 keeps addresses in hash sets, so its getRules()
+    // order depends on libc++ hashing; ours stays newest first (Node 22 and 24).
+    addAddresses(handles) {
+      for (const sa of handles) this.addAddress(sa);
+    }
+
+    removeAddress(sa) {
+      this.rules = this.rules.filter(
+        (r) => !(r.kind === "Address" && r.af === sa.af && cmp(r.bytes, sa.bytes) === 0),
+      );
+    }
+
+    removeRange(start, end) {
+      this.removeFirst(
+        (r) => r.kind === "Range" && r.af === start.af && cmp(r.bytes, start.bytes) === 0 && cmp(r.end, end.bytes) === 0,
+      );
+    }
+
+    removeSubnet(sa, prefix) {
+      this.removeFirst(
+        (r) => r.kind === "Subnet" && r.af === sa.af && r.prefix === (prefix | 0) && cmp(r.bytes, sa.bytes) === 0,
+      );
+    }
+
+    removeFirst(pred) {
+      const i = this.rules.findIndex(pred);
+      if (i >= 0) this.rules.splice(i, 1);
+    }
+
+    clear() {
+      this.rules = [];
+    }
+
+    getSize() {
+      return this.rules.length;
+    }
+
+    // check() with a string skips the JS SocketAddress. A string that does not
+    // parse in the given family is not blocked, as with Node's inet_pton.
+    checkString(address, af) {
+      let sa;
+      try {
+        sa = new SocketAddress(address, 0, af, 0);
+      } catch {
+        return false;
+      }
+      return this.check(sa);
     }
 
     check(sa) {

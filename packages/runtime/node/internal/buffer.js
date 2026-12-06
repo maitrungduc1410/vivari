@@ -1,5 +1,5 @@
-// VENDORED VERBATIM from Node.js v24.18.0 — lib/internal/buffer.js
-// Source: https://github.com/nodejs/node/blob/v24.18.0/lib/internal/buffer.js
+// VENDORED VERBATIM from Node.js v26.14.0 — lib/internal/buffer.js
+// Source: https://github.com/nodejs/node/blob/v26.14.0/lib/internal/buffer.js
 // Read/write numeric methods (readUInt32LE, ...) — pure JS, no binding.
 export default function (exports, require, module, process, internalBinding, primordials) {
 'use strict';
@@ -9,6 +9,7 @@ const {
   Float32Array,
   Float64Array,
   MathFloor,
+  MathMax,
   Number,
   Symbol,
   Uint8Array,
@@ -37,6 +38,7 @@ const {
   hexWrite,
   ucs2Write,
   utf8WriteStatic,
+  arrayBufferAlignedOffset,
   createUnsafeArrayBuffer,
   setDetachKey,
 } = internalBinding('buffer');
@@ -963,30 +965,39 @@ function writeFloatBackwards(val, offset = 0) {
 
 class FastBuffer extends Uint8Array {}
 
-function asciiWrite(buf, string, offset = 0, length = buf.byteLength - offset) {
+function asciiWrite(buf, string, offset = 0, length) {
+  offset = Number(offset);
   if (offset < 0 || offset > buf.byteLength) {
     throw new ERR_BUFFER_OUT_OF_BOUNDS('offset');
   }
+  if (length === undefined) length = buf.byteLength - offset;
+  else length = Number(length);
   if (length < 0 || length > buf.byteLength - offset) {
     throw new ERR_BUFFER_OUT_OF_BOUNDS('length');
   }
   return asciiWriteStatic(buf, string, offset, length);
 }
 
-function latin1Write(buf, string, offset = 0, length = buf.byteLength - offset) {
+function latin1Write(buf, string, offset = 0, length) {
+  offset = Number(offset);
   if (offset < 0 || offset > buf.byteLength) {
     throw new ERR_BUFFER_OUT_OF_BOUNDS('offset');
   }
+  if (length === undefined) length = buf.byteLength - offset;
+  else length = Number(length);
   if (length < 0 || length > buf.byteLength - offset) {
     throw new ERR_BUFFER_OUT_OF_BOUNDS('length');
   }
   return latin1WriteStatic(buf, string, offset, length);
 }
 
-function utf8Write(buf, string, offset = 0, length = buf.byteLength - offset) {
+function utf8Write(buf, string, offset = 0, length) {
+  offset = Number(offset);
   if (offset < 0 || offset > buf.byteLength) {
     throw new ERR_BUFFER_OUT_OF_BOUNDS('offset');
   }
+  if (length === undefined) length = buf.byteLength - offset;
+  else length = Number(length);
   if (length < 0 || length > buf.byteLength - offset) {
     throw new ERR_BUFFER_OUT_OF_BOUNDS('length');
   }
@@ -1108,14 +1119,40 @@ function createUnsafeBuffer(size) {
   return new FastBuffer(createUnsafeArrayBuffer(size));
 }
 
+// Reaching an aligned address needs at most `alignment - 1` extra bytes, but a
+// multiple of 8 is padded instead. Backing store addresses are 8 byte aligned
+// too, so the bytes left over after the buffer then remain a whole number of
+// elements of any typed array created over its ArrayBuffer.
+function alignmentPadding(alignment) {
+  return MathMax(alignment, 8);
+}
+
+// Returns an uninitialized buffer of `size` bytes whose first byte is located at
+// a memory address that is a multiple of `alignment`. `alignment` must be a
+// power of two, and `size` plus its padding must not exceed the maximum buffer
+// length. Since the address of a backing store cannot be chosen, that padding is
+// allocated and skipped, which leaves the returned buffer with a non-zero
+// `byteOffset` into a larger ArrayBuffer.
+function createUnsafeAlignedBuffer(size, alignment) {
+  if (size === 0) {
+    return new FastBuffer();
+  }
+
+  const ab = createUnsafeArrayBuffer(size + alignmentPadding(alignment));
+  return new FastBuffer(ab, arrayBufferAlignedOffset(ab, alignment), size);
+}
+
 module.exports = {
   FastBuffer,
   addBufferPrototypeMethods,
+  alignmentPadding,
   markAsUntransferable,
   isMarkedAsUntransferable,
   createUnsafeBuffer,
+  createUnsafeAlignedBuffer,
   readUInt16BE,
   readUInt32BE,
+  hexSlice,
   asciiWrite,
   latin1Write,
   utf8Write,

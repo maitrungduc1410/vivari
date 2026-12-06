@@ -1,10 +1,8 @@
-// DERIVED from Node.js — lib/internal/socketaddress.js
-// Upstream: https://github.com/nodejs/node/blob/v24.18.0/lib/internal/socketaddress.js
-// PROVENANCE (honest): as internal/blocklist.js — the v22.23.2 builtin source read out
-// of a local Node via process.binding('natives'), because this sandbox has no network.
-//
-// VERBATIM. Its native half is internalBinding('block_list') too.
-// Wrapped as a builtin factory.
+// VENDORED VERBATIM from Node.js v26.14.0 — lib/internal/socketaddress.js
+// Source: https://github.com/nodejs/node/blob/v26.14.0/lib/internal/socketaddress.js
+// The native half is internalBinding('block_list') = bindings/block-list.js.
+// Wrapped as a builtin factory. Runs unmodified over our internalBinding layer (Path B).
+// Do not edit the body. Regenerate with: node scripts/vendor-node-lib.mjs
 export default function (exports, require, module, process, internalBinding, primordials) {
 'use strict';
 
@@ -165,7 +163,7 @@ class SocketAddress {
         hostname: address,
         port,
       } = URLParse(`http://${input}`);
-      if (address.startsWith('[') && address.endsWith(']')) {
+      if (address[0] === '[' && address[address.length - 1] === ']') {
         return new SocketAddress({
           address: address.slice(1, -1),
           port: port | 0,
@@ -203,5 +201,4 @@ module.exports = {
   InternalSocketAddress,
   kHandle,
 };
-
 }

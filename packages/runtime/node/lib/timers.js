@@ -7,13 +7,23 @@
 // built, so capturing them at load would grab the host's timers instead.
 export default function (exports, require, module, process, internalBinding, primordials) {
   "use strict";
+  // A Timeout / Immediate built by internal/timers (timers/promises makes them)
+  // is cleared through that module; anything else is the loop's own handle.
+  const internal = require("internal/timers");
+  const clearTimer = (t) => {
+    if (t instanceof internal.Timeout) internal.clearTimer(t);
+    else globalThis.clearTimeout(t);
+  };
   module.exports = {
     setTimeout: (...a) => globalThis.setTimeout(...a),
-    clearTimeout: (...a) => globalThis.clearTimeout(...a),
+    clearTimeout: clearTimer,
     setInterval: (...a) => globalThis.setInterval(...a),
-    clearInterval: (...a) => globalThis.clearInterval(...a),
+    clearInterval: clearTimer,
     setImmediate: (...a) => globalThis.setImmediate(...a),
-    clearImmediate: (...a) => globalThis.clearImmediate(...a),
+    clearImmediate: (im) => {
+      if (im instanceof internal.Immediate) internal.clearImmediateItem(im);
+      else globalThis.clearImmediate(im);
+    },
     // enroll/unenroll are legacy no-ops on our model.
     enroll: () => {},
     unenroll: () => {},

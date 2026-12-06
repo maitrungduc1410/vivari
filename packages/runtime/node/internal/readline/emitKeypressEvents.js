@@ -1,5 +1,5 @@
-// VENDORED from Node.js v24.18.0 — lib/internal/readline/emitKeypressEvents.js
-// Source: https://github.com/nodejs/node/blob/v24.18.0/lib/internal/readline/emitKeypressEvents.js
+// VENDORED from Node.js v26.14.0 — lib/internal/readline/emitKeypressEvents.js
+// Source: https://github.com/nodejs/node/blob/v26.14.0/lib/internal/readline/emitKeypressEvents.js
 // Wrapped as a builtin factory. ONE DIVERGENCE, marked below: where kSawKeyPress
 // comes from. Do not otherwise edit the body.
 export default function (exports, require, module, process, internalBinding, primordials) {
@@ -37,7 +37,7 @@ const ESCAPE_CODE_TIMEOUT = 500;
  * accepts a readable Stream instance and makes it emit "keypress" events
  */
 
-function emitKeypressEvents(stream, iface = {}) {
+function emitKeypressEvents(stream, iface = { __proto__: null }) {
   if (stream[KEYPRESS_DECODER]) return;
 
   stream[KEYPRESS_DECODER] = new StringDecoder('utf8');

@@ -8,5 +8,7 @@ export default function (exports, require, module, process, internalBinding, pri
   module.exports = {
     isEnabled: () => false,
     has: () => true,
+    // Node 26: --permission-audit. Never on without a permission model.
+    isAuditMode: () => false,
   };
 }

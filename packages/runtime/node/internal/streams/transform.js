@@ -1,5 +1,5 @@
-// VENDORED VERBATIM from Node.js v24.18.0 — lib/internal/streams/transform.js
-// Source: https://github.com/nodejs/node/blob/v24.18.0/lib/internal/streams/transform.js
+// VENDORED VERBATIM from Node.js v26.14.0 — lib/internal/streams/transform.js
+// Source: https://github.com/nodejs/node/blob/v26.14.0/lib/internal/streams/transform.js
 // Wrapped as a builtin factory. Runs unmodified over our internalBinding layer (Path B).
 // Do not edit the body.
 export default function (exports, require, module, process, internalBinding, primordials) {
@@ -79,8 +79,6 @@ const {
 } = require('internal/errors').codes;
 const Duplex = require('internal/streams/duplex');
 const { getHighWaterMark } = require('internal/streams/state');
-ObjectSetPrototypeOf(Transform.prototype, Duplex.prototype);
-ObjectSetPrototypeOf(Transform, Duplex);
 
 const kCallback = Symbol('kCallback');
 
@@ -208,4 +206,7 @@ Transform.prototype._read = function() {
   }
 };
 
+// Install overrides before inheriting potentially frozen prototype methods.
+ObjectSetPrototypeOf(Transform.prototype, Duplex.prototype);
+ObjectSetPrototypeOf(Transform, Duplex);
 }

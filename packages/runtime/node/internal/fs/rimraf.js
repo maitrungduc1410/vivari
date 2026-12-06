@@ -1,20 +1,8 @@
-// DERIVED from Node.js — lib/internal/fs/rimraf.js (itself a fork of the npm
-// `rimraf` module). Upstream: https://github.com/nodejs/node/blob/v24.18.0/lib/internal/fs/rimraf.js
-// PROVENANCE (honest): the repo pins v24.18.0, but this sandbox has no network.
-// The body is the v22.23.2 builtin source (read out of a local Node via
-// process.binding('natives')). Our vendored v24 lib/fs.js uses only the async
-// `{ rimraf }` export (fs.rm) — fs.rmSync goes straight to binding.rmSync.
-//
-// NOT verbatim. Three hunks differ from upstream, each marked `VIVARI DELTA`:
-// upstream lists a directory's children with a 'buffer' encoding and builds the
-// child paths with Buffer.concat, but our internalBinding('fs').readdir IGNORES
-// the encoding argument and always returns strings — so the verbatim body throws
-// `ERR_INVALID_ARG_TYPE: The "list[1]" argument must be of type Buffer` on the
-// first NON-EMPTY directory, i.e. exactly what fs.rm(dir, {recursive:true}) is
-// for. The deltas list and join as strings instead. A Buffer path handed in by a
-// caller still works (template-string coercion yields the utf8 path).
-// If bindings/fs.js ever honours the readdir encoding, revert to verbatim.
-// Wrapped as a builtin factory.
+// VENDORED VERBATIM from Node.js v26.14.0 — lib/internal/fs/rimraf.js
+// Source: https://github.com/nodejs/node/blob/v26.14.0/lib/internal/fs/rimraf.js
+// Lists children with a 'buffer' encoding, which bindings/fs.js readdir honours.
+// Wrapped as a builtin factory. Runs unmodified over our internalBinding layer (Path B).
+// Do not edit the body. Regenerate with: node scripts/vendor-node-lib.mjs
 export default function (exports, require, module, process, internalBinding, primordials) {
 // This file is a modified version of the rimraf module on npm. It has been
 // modified in the following ways:
@@ -25,34 +13,31 @@ export default function (exports, require, module, process, internalBinding, pri
 'use strict';
 
 const {
-  ArrayPrototypeForEach,
   Promise,
   SafeSet,
 } = primordials;
 
+const { Buffer } = require('buffer');
 const fs = require('fs');
 const {
   chmod,
-  chmodSync,
   lstat,
-  lstatSync,
   readdir,
-  readdirSync,
   rmdir,
-  rmdirSync,
   stat,
-  statSync,
   unlink,
-  unlinkSync,
 } = fs;
 const { sep } = require('path');
 const { setTimeout } = require('timers');
-const { sleep, isWindows } = require('internal/util');
-const notEmptyErrorCodes = new SafeSet(['ENOTEMPTY', 'EEXIST', 'EPERM']);
+const { isWindows } = require('internal/util');
+const notEmptyErrorCodes = isWindows ?
+  new SafeSet(['ENOTEMPTY', 'EEXIST']) :
+  new SafeSet(['ENOTEMPTY', 'EEXIST', 'EPERM']);
 const retryErrorCodes = new SafeSet(
   ['EBUSY', 'EMFILE', 'ENFILE', 'ENOTEMPTY', 'EPERM']);
 const epermHandler = isWindows ? fixWinEPERM : _rmdir;
-const epermHandlerSync = isWindows ? fixWinEPERMSync : _rmdirSync;
+const readdirEncoding = 'buffer';
+const separator = Buffer.from(sep);
 
 
 function rimraf(path, options, callback) {
@@ -141,10 +126,9 @@ function _rmdir(path, options, originalErr, callback) {
 
 
 function _rmchildren(path, options, callback) {
-  // VIVARI DELTA: list + join as strings (upstream: 'buffer' encoding + Buffer.concat).
-  const pathStr = `${path}`;
+  const pathBuf = Buffer.from(path);
 
-  readdir(pathStr, (err, files) => {
+  readdir(pathBuf, readdirEncoding, (err, files) => {
     if (err)
       return callback(err);
 
@@ -155,10 +139,10 @@ function _rmchildren(path, options, callback) {
 
     let done = false;
 
-    const childPathPrefix = pathStr + sep;
+    const childPathPrefix = Buffer.concat([pathBuf, separator]);
 
     for (let i = 0; i < files.length; i++) {
-      const childPath = childPathPrefix + files[i];
+      const childPath = Buffer.concat([childPathPrefix, files[i]]);
 
       rimraf(childPath, options, (err) => {
         if (done)
@@ -190,140 +174,5 @@ function rimrafPromises(path, options) {
 }
 
 
-function rimrafSync(path, options) {
-  let stats;
-
-  try {
-    stats = lstatSync(path);
-  } catch (err) {
-    if (err.code === 'ENOENT')
-      return;
-
-    // Windows can EPERM on stat.
-    if (isWindows && err.code === 'EPERM')
-      fixWinEPERMSync(path, options, err);
-  }
-
-  try {
-    // SunOS lets the root user unlink directories.
-    if (stats?.isDirectory())
-      _rmdirSync(path, options, null);
-    else
-      _unlinkSync(path, options);
-  } catch (err) {
-    if (err.code === 'ENOENT')
-      return;
-    if (err.code === 'EPERM')
-      return epermHandlerSync(path, options, err);
-    if (err.code !== 'EISDIR')
-      throw err;
-
-    _rmdirSync(path, options, err);
-  }
-}
-
-
-function _unlinkSync(path, options) {
-  const tries = options.maxRetries + 1;
-
-  for (let i = 1; i <= tries; i++) {
-    try {
-      return unlinkSync(path);
-    } catch (err) {
-      // Only sleep if this is not the last try, and the delay is greater
-      // than zero, and an error was encountered that warrants a retry.
-      if (retryErrorCodes.has(err.code) &&
-          i < tries &&
-          options.retryDelay > 0) {
-        sleep(i * options.retryDelay);
-      } else if (err.code === 'ENOENT') {
-        // The file is already gone.
-        return;
-      } else if (i === tries) {
-        throw err;
-      }
-    }
-  }
-}
-
-
-function _rmdirSync(path, options, originalErr) {
-  try {
-    rmdirSync(path);
-  } catch (err) {
-    if (err.code === 'ENOENT')
-      return;
-    if (err.code === 'ENOTDIR') {
-      throw originalErr || err;
-    }
-
-    if (notEmptyErrorCodes.has(err.code)) {
-      // Removing failed. Try removing all children and then retrying the
-      // original removal. Windows has a habit of not closing handles promptly
-      // when files are deleted, resulting in spurious ENOTEMPTY failures. Work
-      // around that issue by retrying on Windows.
-      // VIVARI DELTA: list + join as strings (see _rmchildren).
-      const pathStr = `${path}`;
-
-      ArrayPrototypeForEach(readdirSync(pathStr), (child) => {
-        const childPath = pathStr + sep + child;
-
-        rimrafSync(childPath, options);
-      });
-
-      const tries = options.maxRetries + 1;
-
-      for (let i = 1; i <= tries; i++) {
-        try {
-          return fs.rmdirSync(path);
-        } catch (err) {
-          // Only sleep if this is not the last try, and the delay is greater
-          // than zero, and an error was encountered that warrants a retry.
-          if (retryErrorCodes.has(err.code) &&
-              i < tries &&
-              options.retryDelay > 0) {
-            sleep(i * options.retryDelay);
-          } else if (err.code === 'ENOENT') {
-            // The file is already gone.
-            return;
-          } else if (i === tries) {
-            throw err;
-          }
-        }
-      }
-    }
-
-    throw originalErr || err;
-  }
-}
-
-
-function fixWinEPERMSync(path, options, originalErr) {
-  try {
-    chmodSync(path, 0o666);
-  } catch (err) {
-    if (err.code === 'ENOENT')
-      return;
-
-    throw originalErr;
-  }
-
-  let stats;
-
-  try {
-    stats = statSync(path, { throwIfNoEntry: false });
-  } catch {
-    throw originalErr;
-  }
-
-  if (stats === undefined) return;
-
-  if (stats.isDirectory())
-    _rmdirSync(path, options, originalErr);
-  else
-    _unlinkSync(path, options);
-}
-
-
-module.exports = { rimraf, rimrafPromises, rimrafSync };
+module.exports = { rimraf, rimrafPromises };
 }

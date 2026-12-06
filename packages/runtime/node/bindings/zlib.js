@@ -143,6 +143,7 @@ export const ZLIB_CONSTANTS = {
   BROTLI_DECODER_ERROR_FORMAT_PADDING_2: -15,
   BROTLI_DECODER_ERROR_FORMAT_DISTANCE: -16,
   BROTLI_DECODER_ERROR_FORMAT_BLOCK_SWITCH: -17,
+  BROTLI_DECODER_ERROR_COMPOUND_DICTIONARY: -18,
   BROTLI_DECODER_ERROR_DICTIONARY_NOT_SET: -19,
   BROTLI_DECODER_ERROR_INVALID_ARGUMENTS: -20,
   BROTLI_DECODER_ERROR_ALLOC_CONTEXT_MODES: -21,
@@ -238,6 +239,34 @@ const CRC_TABLE = (() => {
   }
   return t;
 })();
+
+// CRC-32C (Castagnoli, reflected 0x82f63b78), resumable the same way; backs
+// Node 26's zlib.crc32c().
+const CRC32C_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0x82f63b78 ^ (c >>> 1) : c >>> 1;
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+
+function crcBytes(data) {
+  if (typeof data === "string") return new TextEncoder().encode(data);
+  if (data instanceof Uint8Array) return data;
+  if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  return new Uint8Array(data);
+}
+
+function crc32c(data, seed = 0) {
+  const bytes = crcBytes(data);
+  let crc = (seed ^ 0xffffffff) >>> 0;
+  for (let i = 0; i < bytes.length; i++) {
+    crc = (CRC32C_TABLE[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8)) >>> 0;
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
 
 function crc32(data, seed = 0) {
   let bytes;
@@ -396,5 +425,5 @@ export function createZlibBinding({ makeZStream, process }) {
   const ZstdCompress = missingCodec("ZstdCompress", "zstdCompress/zstdCompressSync", "Zstandard");
   const ZstdDecompress = missingCodec("ZstdDecompress", "zstdDecompress/zstdDecompressSync", "Zstandard");
 
-  return { Zlib, crc32, BrotliEncoder, BrotliDecoder, ZstdCompress, ZstdDecompress };
+  return { Zlib, crc32, crc32c, BrotliEncoder, BrotliDecoder, ZstdCompress, ZstdDecompress };
 }

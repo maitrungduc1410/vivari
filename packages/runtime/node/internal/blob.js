@@ -22,6 +22,8 @@ export default function (exports, require, module, process, internalBinding, pri
 
   module.exports = {
     Blob: globalThis.Blob,
+    // Upstream tests its own C++ handle; the Blob here is the platform's.
+    isBlob: (object) => typeof globalThis.Blob === "function" && object instanceof globalThis.Blob,
     // Upstream this resolves a blob: URL registered by URL.createObjectURL. There
     // is no such registry here (no document, no URL store), and a browser's own
     // one is not reachable from a worker's guest, so the honest answer to every

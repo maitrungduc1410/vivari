@@ -36,7 +36,8 @@ export default function (exports, require, module, process, internalBinding, pri
     }
 
     // (path, persistent, recursive, encoding, ignore, throwIfNoEntry)
-    [kFSWatchStart](path, persistent, recursive, encoding /*, ignore, throwIfNoEntry */) {
+    [kFSWatchStart](path, persistent, recursive, encoding, ignore /* , throwIfNoEntry */) {
+      this._ignore = createIgnoreMatcher(ignore);
       this._persistent = persistent !== false;
       this._recursive = !!recursive;
       if (encoding !== undefined && encoding !== null) this._encoding = encoding;
@@ -51,6 +52,7 @@ export default function (exports, require, module, process, internalBinding, pri
 
     _deliver(event, filename) {
       if (this._closed) return;
+      if (this._ignore && filename != null && this._ignore(String(filename))) return;
       let name = filename;
       if (this._encoding === "buffer" && typeof filename === "string") name = Buffer.from(filename);
       // Node's FSWatcher emits 'change' with (eventType, filename).
@@ -152,7 +154,38 @@ export default function (exports, require, module, process, internalBinding, pri
     }
   }
 
+  // Node 26's fs.watch `ignore` option, as upstream compiles it: a glob string
+  // (minimatch, matchBase so '*.log' matches 'a/b.log'), a RegExp, or a
+  // predicate; any match drops the event. Shared with internal/fs/recursive_watch.
+  function createIgnoreMatcher(ignore) {
+    if (ignore == null) return null;
+    const matchers = Array.isArray(ignore) ? ignore : [ignore];
+    const compiled = [];
+    for (const matcher of matchers) {
+      if (typeof matcher === "string") {
+        const { Minimatch } = require("internal/deps/minimatch/index");
+        const mm = new Minimatch(matcher, {
+          __proto__: null,
+          nocase: process.platform === "win32" || process.platform === "darwin",
+          windowsPathsNoEscape: true,
+          nonegate: true,
+          nocomment: true,
+          optimizationLevel: 2,
+          platform: process.platform,
+          matchBase: true,
+        });
+        compiled.push((filename) => mm.match(filename));
+      } else if (matcher instanceof RegExp) {
+        compiled.push((filename) => matcher.exec(filename) !== null);
+      } else {
+        compiled.push(matcher);
+      }
+    }
+    return (filename) => compiled.some((m) => m(filename));
+  }
+
   module.exports = {
+    createIgnoreMatcher,
     FSWatcher,
     StatWatcher,
     kFSWatchStart,

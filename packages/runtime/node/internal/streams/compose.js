@@ -1,5 +1,5 @@
-// VENDORED VERBATIM from Node.js v24.18.0 — lib/internal/streams/compose.js
-// Source: https://github.com/nodejs/node/blob/v24.18.0/lib/internal/streams/compose.js
+// VENDORED VERBATIM from Node.js v26.14.0 — lib/internal/streams/compose.js
+// Source: https://github.com/nodejs/node/blob/v26.14.0/lib/internal/streams/compose.js
 // Wrapped as a builtin factory. Runs unmodified over our internalBinding layer (Path B).
 // Do not edit the body.
 export default function (exports, require, module, process, internalBinding, primordials) {
@@ -209,12 +209,12 @@ module.exports = function compose(...streams) {
           try {
             const { value, done } = await reader.read();
 
-            if (!d.push(value)) {
+            if (done) {
+              d.push(null);
               return;
             }
 
-            if (done) {
-              d.push(null);
+            if (!d.push(value)) {
               return;
             }
           } catch {
@@ -246,5 +246,4 @@ module.exports = function compose(...streams) {
 
   return d;
 };
-
 }

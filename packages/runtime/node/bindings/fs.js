@@ -18,6 +18,7 @@
 // Scope (Phase 2 #4): sync + callback API. Streams/promises/watch are deferred.
 
 import { describeCode, errnoFor } from "./uv-errors.js";
+import { FS_CONSTANTS } from "./constants.js";
 
 // File type bits (Linux) — must match internalBinding('constants').fs.
 const S_IFDIR = 0o040000;
@@ -31,6 +32,9 @@ const UV_DIRENT_UNKNOWN = 0;
 const UV_DIRENT_FILE = 1;
 const UV_DIRENT_DIR = 2;
 const UV_DIRENT_LINK = 3;
+
+// mkstemp(3)'s open flags.
+const { O_RDWR, O_CREAT, O_EXCL } = FS_CONSTANTS;
 
 // COPYFILE_EXCL bit.
 const COPYFILE_EXCL = 1;
@@ -536,15 +540,19 @@ export function createFsBinding({ sys: rawSys, process }) {
       const req = findReq(rest);
       return dispatch(req, () => {
         const names = sys.readdir(path);
-        if (!withFileTypes) return names;
+        // Honour the encoding as libuv's caller does: 'buffer' hands back Buffers.
+        // Node's own rimraf lists children this way and joins them with
+        // Buffer.concat, so a string here breaks fs.rm(dir, {recursive:true}).
+        const out = encoding === "buffer" ? names.map((n) => Buffer.from(n)) : names;
+        if (!withFileTypes) return out;
         const types = names.map((n) => {
           try {
-            return kindToDirent(sys.lstat(joinPath(path, n)).kind);
+            return kindToDirent(sys.lstat(joinPath(typeof path === "string" ? path : textDecoder.decode(path), n)).kind);
           } catch {
             return UV_DIRENT_UNKNOWN;
           }
         });
-        return [names, types];
+        return [out, types];
       });
     },
     rename(oldPath, newPath, ...rest) {
@@ -746,6 +754,259 @@ export function createFsBinding({ sys: rawSys, process }) {
         throw vvError("EEXIST", "mkdtemp", prefix + MKDTEMP_TEMPLATE);
       });
     },
+    // Node 26's fs.readFile / fs.writeFile do open+fstat+read+close (or
+    // open+write+close) in ONE thread-pool round trip through these. The
+    // contract (node_file.cc): `new Job(...)`, set `ondone`, `run(path)` returns
+    // undefined once scheduled (or a permission error, which there never is
+    // here), and `ondone` fires later with `this === job`. ReadFileJob reports
+    // exactly one of: (err) | (null, undefined, fd, size) when the file is over
+    // `limit` or not regular, handing the open fd back | (null, buffer, -1,
+    // undefined, closeErr). Our syscalls are synchronous, so the work runs in
+    // run() and only the callback is deferred, like every other async call here.
+    ReadFileJob: class ReadFileJob {
+      constructor(path, flags, limit /* , trackFd */) {
+        this.flags = flags;
+        this.limit = limit < 0 ? 0 : limit;
+        this.context = undefined;
+        this.ondone = undefined;
+      }
+      run(path) {
+        let args;
+        let fd = -1;
+        let syscall = "open";
+        try {
+          fd = sys.open(path, this.flags, 0o666);
+          syscall = "fstat";
+          const st = sys.fstat(fd);
+          // Not a regular file (a directory opened O_RDONLY included): size 0,
+          // and the fd goes back to the chunked reader, whose read(2) is what
+          // reports EISDIR, the way it did before this job existed.
+          const regular = st.kind !== "dir" && st.kind !== "symlink" && st.kind !== "chr" && st.kind !== "fifo";
+          const size = regular ? st.size : 0;
+          if (size > this.limit || !regular) {
+            args = [null, undefined, fd, size, undefined];
+            fd = -1;
+          } else {
+            syscall = "read";
+            const chunks = [];
+            let total = 0;
+            for (;;) {
+              const chunk = sys.fdRead(fd, Math.max(1, size - total), -1);
+              if (!chunk || chunk.length === 0) break;
+              chunks.push(chunk);
+              total += chunk.length;
+              if (size > 0 && total >= size) break;
+            }
+            const buf = Buffer.allocUnsafe(total);
+            let off = 0;
+            for (const c of chunks) {
+              buf.set(c, off);
+              off += c.length;
+            }
+            let closeErr;
+            try {
+              sys.close(fd);
+            } catch (e) {
+              closeErr = vvError((e && e.code) || "EIO", "close");
+            }
+            fd = -1;
+            args = [null, buf, -1, undefined, closeErr];
+          }
+        } catch (e) {
+          if (fd >= 0) {
+            try {
+              sys.close(fd);
+            } catch {
+              /* already failing */
+            }
+          }
+          args = [vvError((e && e.code) || "EIO", syscall, typeof path === "string" ? path : textDecoder.decode(path))];
+        }
+        process.nextTick(() => Reflect.apply(this.ondone, this, args));
+        return undefined;
+      }
+    },
+    WriteFileJob: class WriteFileJob {
+      constructor(path, flags, mode, data) {
+        this.flags = flags;
+        this.mode = mode;
+        this.data = data;
+        this.ondone = undefined;
+      }
+      run(path) {
+        let err = null;
+        let fd = -1;
+        let syscall = "open";
+        try {
+          fd = sys.open(path, this.flags, this.mode);
+          syscall = "write";
+          const d = this.data;
+          const bytes = d instanceof Uint8Array ? d : new Uint8Array(d.buffer, d.byteOffset, d.byteLength);
+          let off = 0;
+          while (off < bytes.length) off += sys.fdWrite(fd, bytes.subarray(off), -1);
+          syscall = "close";
+          const toClose = fd;
+          fd = -1;
+          sys.close(toClose);
+        } catch (e) {
+          if (fd >= 0) {
+            try {
+              sys.close(fd);
+            } catch {
+              /* already failing */
+            }
+          }
+          err = vvError((e && e.code) || "EIO", syscall, syscall === "open" ? (typeof path === "string" ? path : textDecoder.decode(path)) : undefined);
+        }
+        process.nextTick(() => Reflect.apply(this.ondone, this, [err]));
+        return undefined;
+      }
+    },
+    // Node 26: fs.cp's one-request copy of a whole directory into a destination
+    // that does NOT exist yet (internal/fs/cp/cp.js only takes it then, and only
+    // with no filter and no dereference). Same walk the JS fallback does for a
+    // fresh destination: directories are created, files copied with `mode`
+    // (COPYFILE_* flags) and given their source's permission bits, symlinks
+    // re-created (resolved against their own directory unless verbatimSymlinks),
+    // and timestamps copied when asked. A socket, FIFO or other special file
+    // stops the walk and is reported as (null, kind, path) so cp.js throws its
+    // own ERR_FS_CP_* for it. force/errorOnExist cannot apply to a fresh tree.
+    CpDirJob: class CpDirJob {
+      constructor(src, dest, force, dereference, errorOnExist, verbatimSymlinks, preserveTimestamps, mode) {
+        const str = (p) => (typeof p === "string" ? p : textDecoder.decode(p));
+        this.src = str(src);
+        this.dest = str(dest);
+        this.verbatimSymlinks = verbatimSymlinks;
+        this.preserveTimestamps = preserveTimestamps;
+        this.mode = mode;
+        this.ondone = undefined;
+      }
+      run() {
+        const { verbatimSymlinks, preserveTimestamps, mode } = this;
+        const dirOf = (p) => {
+          const i = p.lastIndexOf("/");
+          return i <= 0 ? "/" : p.slice(0, i);
+        };
+        const resolveLink = (base, target) => {
+          const parts = [];
+          for (const seg of (target.startsWith("/") ? target : `${base}/${target}`).split("/")) {
+            if (seg === "" || seg === ".") continue;
+            if (seg === "..") parts.pop();
+            else parts.push(seg);
+          }
+          return "/" + parts.join("/");
+        };
+        const times = (from, to) => {
+          const st = sys.stat(from);
+          binding.utimes(to, (st.atimeMs === undefined ? st.mtimeMs : st.atimeMs) / 1000, st.mtimeMs / 1000);
+        };
+        let special;
+        const copyTree = (src, dest) => {
+          const srcMode = sys.lstat(src).mode;
+          sys.mkdir(dest, false);
+          for (const name of sys.readdir(src)) {
+            if (special) return;
+            const s = joinPath(src, name);
+            const d = joinPath(dest, name);
+            const st = sys.lstat(s);
+            if (st.kind === "dir") {
+              copyTree(s, d);
+            } else if (st.kind === "symlink") {
+              let target = sys.readlink(s);
+              if (!verbatimSymlinks && !target.startsWith("/")) target = resolveLink(dirOf(s), target);
+              sys.symlink(target, d);
+            } else if (st.kind === "fifo" || st.kind === "socket" || st.kind === "chr") {
+              special = [st.kind === "fifo" ? "fifo" : st.kind === "socket" ? "socket" : "unknown", d];
+              return;
+            } else {
+              binding.copyFile(s, d, mode);
+              if (preserveTimestamps) {
+                if ((st.mode & 0o200) === 0) binding.chmod(d, st.mode | 0o200);
+                times(s, d);
+              }
+              binding.chmod(d, st.mode);
+            }
+          }
+          if (preserveTimestamps) times(src, dest);
+          binding.chmod(dest, srcMode);
+        };
+        let args;
+        try {
+          copyTree(this.src, this.dest);
+          args = special ? [null, special[0], special[1]] : [null];
+        } catch (e) {
+          args = [labelError(e, { syscall: "cp", path: this.src, dest: this.dest })];
+        }
+        process.nextTick(() => Reflect.apply(this.ondone, this, args));
+      }
+    },
+    // Node 26: create AND open a unique temp file, O_RDWR|O_CREAT|O_EXCL, the
+    // template's XXXXXX filled in. Answers [path, fd] (lib/fs.js unpacks it).
+    mkstemp(prefix, encoding, ...rest) {
+      const req = findReq(rest);
+      return dispatch(req, () => {
+        const base = typeof prefix === "string" ? prefix : textDecoder.decode(prefix);
+        for (let i = 0; i < 100; i++) {
+          const p = base + Math.random().toString(36).slice(2, 8).padEnd(6, "0");
+          if (sys.exists(p)) continue;
+          const fd = sys.open(p, O_RDWR | O_CREAT | O_EXCL, 0o600);
+          return [encoding === "buffer" ? Buffer.from(p) : p, fd];
+        }
+        throw vvError("EEXIST", "mkstemp", base + MKDTEMP_TEMPLATE);
+      });
+    },
+    // Node 26: the whole recursive walk in one call. Without file types the
+    // answer is the flat list of paths relative to `path`; with them it is
+    // [names, types, counts, dirs] — every entry's own name and dirent type,
+    // grouped per directory (counts[d] entries under dirs[d], dirs[0] being the
+    // root as ''), which lib/fs.js turns into Dirents. Breadth first, and a
+    // symlink to a directory is descended into, exactly as lib/fs.js's
+    // permission-model fallback (collectRecursiveReaddirResult) walks.
+    readdirRecursive(path, encoding, withFileTypes, ...rest) {
+      const req = findReq(rest);
+      return dispatch(req, () => {
+        const root = typeof path === "string" ? path : textDecoder.decode(path);
+        const enc = (s) => (encoding === "buffer" ? Buffer.from(s) : s);
+        const flat = [];
+        const names = [];
+        const types = [];
+        const counts = [];
+        const dirs = [];
+        const queue = [[root, ""]];
+        for (let q = 0; q < queue.length; q++) {
+          const [dir, rel] = queue[q];
+          const entries = sys.readdir(dir);
+          counts.push(entries.length);
+          dirs.push(enc(rel));
+          for (const n of entries) {
+            const abs = joinPath(dir, n);
+            let type;
+            try {
+              type = kindToDirent(sys.lstat(abs).kind);
+            } catch {
+              type = UV_DIRENT_UNKNOWN;
+            }
+            const relative = rel === "" ? n : `${rel}/${n}`;
+            if (withFileTypes) {
+              names.push(enc(n));
+              types.push(type);
+            } else {
+              flat.push(enc(relative));
+            }
+            let isDir = type === UV_DIRENT_DIR;
+            if (!isDir && (type === UV_DIRENT_LINK || type === UV_DIRENT_UNKNOWN)) {
+              try {
+                isDir = sys.stat(abs).kind === "dir";
+              } catch {
+                isDir = false;
+              }
+            }
+            if (isDir) queue.push([abs, relative]);
+          }
+        }
+        return withFileTypes ? [names, types, counts, dirs] : flat;
+      });
+    },
     // require()/module loader hot path: 0 = file, 1 = dir, <0 = error.
     internalModuleStat(path) {
       try {
@@ -843,6 +1104,13 @@ export function createFsBinding({ sys: rawSys, process }) {
       path: args[0] + MKDTEMP_TEMPLATE,
       dest: undefined,
     }) },
+    // Node 26. mkstemp reports against the template the same way mkdtemp does.
+    mkstemp: { syscall: "mkstemp", path: 0, refine: (code, args) => ({
+      syscall: "mkstemp",
+      path: args[0] + MKDTEMP_TEMPLATE,
+      dest: undefined,
+    }) },
+    readdirRecursive: { syscall: "scandir", path: 0 },
   };
 
   const labelError = (e, ctx) => {

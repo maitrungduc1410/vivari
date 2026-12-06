@@ -290,6 +290,12 @@ const SPIKES = [
   // guests are three-line node:net scripts that touch no file, but booting a
   // kernel at all starts the fs worker, and that worker loads the VFS crate.
   { name: "net-close-order", file: "spike-net-close-order.mjs", net: false, needsWasm: true, timeout: 120000 },
+  // timers/promises is Node's file over our internal/timers; compared with the
+  // host's Node scenario by scenario. It boots a kernel, hence needsWasm.
+  { name: "timers-promises", file: "spike-timers-promises.mjs", net: false, needsWasm: true, timeout: 180000 },
+  // diagnostics_channel, punycode and util/colors run Node 26's own files. Same
+  // transcripts as the host's real Node, plus the Node 26 colour rule stated outright.
+  { name: "node-lib-extras", file: "spike-node-lib-extras.mjs", net: false, needsWasm: true, timeout: 180000 },
   // A listen() that fails with EADDRINUSE must leave the port with the server that
   // holds it, and a listen in the port's other address family (devframe's loopback
   // twin) must succeed. Same-process transcripts against the host's real Node, plus the
@@ -473,8 +479,17 @@ const SPIKES = [
   // Svelte + Qwik round out the Vite frontend variants (same runViteSpike gates as
   // preact/lit/solid: install, dev-server bind, GET / with the title marker,
   // /@vite/client, and the entry module — the last one is what catches a broken
-  // Svelte compiler pass or Qwik optimizer plugin). Pinned to Vite 7 on purpose;
-  // see the spike headers for the rolldown-wasi bug that rules Vite 8 out.
+  // Svelte compiler pass or Qwik optimizer plugin).
+  //
+  // Svelte is on Vite 8 since rolldown fixed the wasi tokio lifecycle, and carries one
+  // extra gate the others do not: it runs the TWO rolldown dep-optimize passes the old
+  // panic needed, and since neither pass is distinguishable in the log it asserts the
+  // second one's `.vite/deps_ssr` instead.
+  //
+  // Qwik is still on Vite 7, and a note here briefly said that was the same bug and
+  // therefore an unexamined pin. Wrong: `@builder.io/qwik@1.x` caps `peer vite ">=5 <8"`,
+  // so Vite 8 is an ERESOLVE and the pin is required for as long as the template is on
+  // v1. Re-measured on 1.20.4. Its spike header has the Qwik 2 numbers.
   { name: "svelte", file: "spike-svelte.mjs", net: true, vendor: VENDORS.locks },
   { name: "qwik", file: "spike-qwik.mjs", net: true, vendor: VENDORS.locks },
   { name: "vue", file: "spike-vue.mjs", net: true, vendor: VENDORS.locks },
@@ -558,6 +573,11 @@ const SPIKES = [
   // The shipped Nuxt template (Nuxt 4, Vite 8): renders, serves the Vite client,
   // and pushes a js-update over the HMR socket on save. Its graduation gate.
   { name: "nuxt", file: "spike-nuxt.mjs", net: true, vendor: VENDORS.locks, timeout: 600000 },
+  // The other Vite 8 SSR meta-framework, and the last template the rolldown-wasi
+  // second-bundle panic held back. Its headline gate is the (ssr) dep-optimize pass
+  // completing: it asserts `/` comes back server-RENDERED, since the panic's shape
+  // was a dev server that bound its port and then served nothing.
+  { name: "sveltekit", file: "spike-sveltekit.mjs", net: true, vendor: VENDORS.locks, timeout: 600000 },
   // Python: the WSGI/ASGI bridge + the seven Python templates, driven against real
   // Pyodide. Kernel-free by necessity (bootPyodide can't be reached from Node —
   // see the header of the spike), so it proves Python semantics and protocol
