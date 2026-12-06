@@ -2,6 +2,12 @@
 
 From 1.1.0 on, entries are generated from [changesets](https://github.com/changesets/changesets). `@vivari/core` and `@vivari/react` are released together under the same version.
 
+## 1.8.0
+
+### Minor Changes
+
+- [`ea946f8`](https://github.com/maitrungduc1410/vivari/commit/ea946f8664125e169b08c0757a5b96da11d45a12) Thanks [@maitrungduc1410](https://github.com/maitrungduc1410)! - `BootOptions.localhostSubdomains: "host"` sends `*.localhost` names to the host instead of the VM's loopback, so code in the VM can reach a host dev server on `https://<name>.localhost` ([#80](https://github.com/maitrungduc1410/vivari/issues/80)). The default (`"vm"`) is unchanged, and plain `localhost` and loopback addresses stay the VM's either way. The `ERR_VIVARI_LOOPBACK_TLS` error now says which rule made the host local and, for `*.localhost`, how to change it.
+
 ## 1.7.0
 
 ### Minor Changes
