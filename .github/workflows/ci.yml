@@ -171,9 +171,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      # The Node line the runtime reports, exactly. Most spikes below are
+      # differential: they run the same script on this host and in the VM and
+      # require identical transcripts, so the host IS the oracle. On 22 they were
+      # comparing a Node 26 runtime against Node 22 (no TimeoutNegativeWarning, no
+      # AsyncLocalStorage.withScope, an older brotli table). Exact rather than `26`
+      # for the reason the sqlite step above gives: behaviour moves within a line.
+      # Raise it together with NODE_TAG in scripts/vendor-node-lib.mjs.
       - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: "26.14.0"
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown, wasm32-wasip1

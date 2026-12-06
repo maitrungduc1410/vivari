@@ -50,6 +50,17 @@ attempt('BlockList-and-SocketAddress-are-exported', () =>
   [typeof net.BlockList, typeof net.SocketAddress]);
 
 // ── rules: the format, and the order they come back in ──────────────────────
+// Node 26 lists addresses, then subnets, then ranges, the last two newest first.
+// The addresses come out of a C++ unordered_map, so their order among themselves
+// is the standard library's hash order and differs between the Linux and macOS
+// builds of the same Node. That is the one part compared as a set: sorted here, on
+// both sides, and only within the leading run of Address rules.
+const rulesOf = (b) => {
+  const r = b.rules;
+  let n = 0;
+  while (n < r.length && r[n].startsWith('Address: ')) n++;
+  return [...r.slice(0, n).sort(), ...r.slice(n)];
+};
 attempt('rules-for-every-kind-and-family', () => {
   const b = new net.BlockList();
   b.addAddress('1.1.1.1');
@@ -58,7 +69,7 @@ attempt('rules-for-every-kind-and-family', () => {
   b.addAddress('::1', 'ipv6');
   b.addRange('2001:db8::1', '2001:db8::10', 'ipv6');
   b.addSubnet('2001:db8::', 32, 'ipv6');
-  return b.rules;
+  return rulesOf(b);
 });
 attempt('rules-report-a-canonical-ipv6', () => {
   const b = new net.BlockList();
@@ -67,7 +78,7 @@ attempt('rules-report-a-canonical-ipv6', () => {
   b.addAddress('::FFFF:1.2.3.4', 'ipv6');
   b.addAddress('0:0:0:0:0:0:0:0', 'ipv6');
   b.addAddress('1:0:0:2:0:0:0:3', 'ipv6');
-  return b.rules;
+  return rulesOf(b);
 });
 attempt('inspect', () => {
   const b = new net.BlockList();

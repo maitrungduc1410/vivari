@@ -163,7 +163,8 @@ export const ZLIB_CONSTANTS = {
   // them out turns a plain `zstdCompressSync(buf)` into ERR_ZSTD_INVALID_PARAM
   // naming the caller's option, instead of the "no zstd codec" error that says
   // what is actually missing. Same trap the brotli table fell into.
-  ZLIB_VERNUM: 4880,
+  // Node 26.14.0 bundles zlib 1.3.2.1-motley (include/node/zlib.h).
+  ZLIB_VERNUM: 0x1321,
   ZSTD_DECOMPRESS: 11,
   ZSTD_COMPRESS: 10,
   ZSTD_e_continue: 0,

@@ -103,8 +103,7 @@ export function createBlockListBindings() {
       this.rules.unshift({ kind: "Subnet", af: sa.af, bytes: sa.bytes, prefix: prefix | 0 });
     }
 
-    // Node 26 additions. Node 26 keeps addresses in hash sets, so its getRules()
-    // order depends on libc++ hashing; ours stays newest first (Node 22 and 24).
+    // Node 26 addition.
     addAddresses(handles) {
       for (const sa of handles) this.addAddress(sa);
     }
@@ -183,8 +182,15 @@ export function createBlockListBindings() {
       return false;
     }
 
+    // Node 26 lists by kind: every address, then subnets, then ranges, each of
+    // the last two newest first (src/node_sockaddr.cc ListRules). Addresses come
+    // out of an unordered_map, so their relative order is the C++ standard
+    // library's hash order and differs between Linux and macOS builds of the same
+    // Node; nothing can promise it, and ours stays newest first.
     getRules() {
-      return this.rules.map((rule) => {
+      const KIND_ORDER = { Address: 0, Subnet: 1, Range: 2 };
+      const ordered = this.rules.slice().sort((a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind]);
+      return ordered.map((rule) => {
         const fmt = (b) => (rule.af === AF_INET6 ? formatIPv6(b) : formatIPv4(b));
         if (rule.kind === "Address") return `Address: ${label(rule.af)} ${fmt(rule.bytes)}`;
         if (rule.kind === "Range") {

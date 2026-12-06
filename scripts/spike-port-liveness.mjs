@@ -184,26 +184,30 @@ setTimeout(() => console.log('still held'), 2000).unref();`,
 
   // parentPort is a real MessagePort: onmessage, addEventListener, instanceof.
   "parentPort-onmessage": `const { Worker } = require('worker_threads');
-const w = new Worker('./parentport-onmessage.js');
+const w = new Worker('./pp-worker-onmessage.js');
 w.on('message', (m) => console.log(m));
 w.on('exit', (code) => console.log('worker exit', code));
 setTimeout(() => w.postMessage('hi'), 300);`,
 
   "parentPort-addEventListener": `const { Worker } = require('worker_threads');
-const w = new Worker('./parentport-addeventlistener.js');
+const w = new Worker('./pp-worker-addeventlistener.js');
 w.on('message', (m) => console.log(m));
 w.on('exit', (code) => console.log('worker exit', code));
 setTimeout(() => w.postMessage('hi'), 300);`,
 
   // …and a parentPort nobody listens to holds nothing, or every worker is immortal.
   "parentPort-unused": `const { Worker } = require('worker_threads');
-const w = new Worker('./parentport-unused.js');
+const w = new Worker('./pp-worker-unused.js');
 w.on('exit', (code) => console.log('worker exit', code));`,
 };
 
 const REPLY = `const { parentPort } = require('worker_threads');
 setTimeout(() => parentPort.postMessage('hi'), 300);`;
 
+// Worker files are named apart from the cases that load them. They used to be
+// `parentport-unused.js` beside the case `parentPort-unused.js`, which on a
+// case-insensitive filesystem (macOS by default) is ONE file: the case spawned
+// itself as its own worker, forever, and the host side timed out as if Node hung.
 const files = {
   "reply.js": REPLY,
   "workerdata-onmessage.js": `const { workerData } = require('worker_threads');
@@ -213,12 +217,12 @@ workerData.port.onmessage = (e) => {
 };`,
   "workerdata-listen-forever.js": `const { workerData, parentPort } = require('worker_threads');
 workerData.port.onmessage = (e) => parentPort.postMessage('child got ' + e.data);`,
-  "parentport-onmessage.js": `const { parentPort } = require('worker_threads');
+  "pp-worker-onmessage.js": `const { parentPort } = require('worker_threads');
 parentPort.onmessage = (e) => {
   parentPort.postMessage('re: ' + e.data + ' instanceof=' + (parentPort instanceof MessagePort));
   parentPort.close();
 };`,
-  "parentport-addeventlistener.js": `const { parentPort } = require('worker_threads');
+  "pp-worker-addeventlistener.js": `const { parentPort } = require('worker_threads');
 const h = (e) => {
   parentPort.postMessage('re: ' + e.data);
   parentPort.removeEventListener('message', h);
@@ -228,7 +232,7 @@ parentPort.addEventListener('message', h);`,
 parentPort.postMessage('hi');
 parentPort.close();
 setTimeout(() => {}, 6000);`,
-  "parentport-unused.js": `const { parentPort } = require('worker_threads');
+  "pp-worker-unused.js": `const { parentPort } = require('worker_threads');
 if (typeof parentPort.postMessage !== 'function') process.exit(3);`,
 };
 for (const [name, body] of Object.entries(CASES)) {

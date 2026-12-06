@@ -449,33 +449,27 @@ export default function (exports, require, module, process, internalBinding) {
     return `-----BEGIN ${label}-----\n${lines.join("\n")}\n-----END ${label}-----\n`;
   }
 
-  // The JWK members Node insists on, per key type, in the order it checks them
-  // (internal/crypto/keys.js). Anything absent is an ERR_INVALID_ARG_TYPE naming
-  // the field — including RSA's dp/dq/qi, which RFC 7518 calls optional and Node
-  // requires anyway.
+  // Node 26's JWK import rules, measured against 26.14.0 (24 and earlier named
+  // the missing member as an ERR_INVALID_ARG_TYPE; 26 checks in C++ and reports
+  // every malformed key as ERR_CRYPTO_INVALID_JWK). The order matters because
+  // the message differs: the public members first ("Invalid JWK <kty> key"),
+  // then, for a private key, `d` ("does not contain private key material"),
+  // then RSA's CRT members, which RFC 7518 calls optional and Node requires.
   function requireJwkFields(jwk, isPrivate) {
-    const need =
-      jwk.kty === "OKP"
-        ? ["crv", "x", ...(isPrivate ? ["d"] : [])]
-        : jwk.kty === "EC"
-          ? ["crv", "x", "y", ...(isPrivate ? ["d"] : [])]
-          : jwk.kty === "RSA"
-            ? ["n", "e", ...(isPrivate ? ["d", "p", "q", "dp", "dq", "qi"] : [])]
-            : null;
-    if (!need) {
-      const err = new TypeError(`The property 'key.kty' must be one of: 'RSA', 'EC', 'OKP'. Received ${jwk.kty}`);
-      err.code = "ERR_INVALID_ARG_VALUE";
-      throw err;
-    }
-    for (const f of need) {
-      if (typeof jwk[f] !== "string") {
-        const err = new TypeError(
-          `The "key.${f}" property must be of type string. Received ${jwk[f] === undefined ? "undefined" : typeof jwk[f]}`,
-        );
-        err.code = "ERR_INVALID_ARG_TYPE";
-        throw err;
-      }
-    }
+    const invalid = (message) => {
+      const err = new TypeError(message);
+      err.code = "ERR_CRYPTO_INVALID_JWK";
+      return err;
+    };
+    if (typeof jwk.kty !== "string") throw invalid("Invalid JWK format");
+    const pub = { OKP: ["crv", "x"], EC: ["crv", "x", "y"], RSA: ["n", "e"] }[jwk.kty];
+    if (!pub) throw invalid(`${jwk.kty} is not a supported JWK key type`);
+    const bad = `Invalid JWK ${jwk.kty} key`;
+    const has = (f) => typeof jwk[f] === "string";
+    if (!pub.every(has)) throw invalid(bad);
+    if (!isPrivate) return;
+    if (!has("d")) throw invalid("JWK does not contain private key material");
+    if (jwk.kty === "RSA" && !["p", "q", "dp", "dq", "qi"].every(has)) throw invalid(bad);
   }
 
   // Pull a PKCS#8/SPKI DER out of any accepted key input; `isPrivate` records
@@ -534,10 +528,8 @@ export default function (exports, require, module, process, internalBinding) {
       // createPublicKey(privateJwk) hands back the PUBLIC key rather than
       // refusing, the same way it does for a private PEM.
       const isPrivate = want === "private";
-      // Node validates the members each kty needs, in this order, and reports a
-      // missing one as a plain argument-type error naming the field. Callers
-      // (jose, and anything reading a JWKS) branch on that code, so it is part
-      // of the contract, not decoration.
+      // Callers (jose, anything reading a JWKS) branch on the error code, so
+      // requireJwkFields reproduces Node's, not just its refusal.
       requireJwkFields(jwk, isPrivate);
       const raw = (v) => (v === undefined ? undefined : new Uint8Array(Buffer.from(String(v), "base64url")));
       if (isPrivate) {
@@ -795,7 +787,7 @@ export default function (exports, require, module, process, internalBinding) {
       err.code = "ERR_CRYPTO_INVALID_KEYLEN";
       throw err;
     }
-    if (keylen === 0) throw new Error("Deriving bits failed");
+    if (keylen === 0) throw new Error("HKDF derivation failed");
     const keyBytes = ikm && ikm[kKeyObjectBrand] ? ikm[kKeyMaterial] : toBytes(ikm);
     // A zero-length salt means "a string of HashLen zeros" (RFC 5869 §2.2), which
     // is not the same as no salt and is what every interop test uses.
