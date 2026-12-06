@@ -18,6 +18,7 @@
 // (Nest --watch) exactly like local development.
 
 import { formatAbsentManifest } from "../../manifest-report.js";
+import { assetResolverFor, describeManifestUrl, isManifest, snapshotEntry } from "../../depcache-sources.js";
 import { newProgress, onFetch, onOutput, idleClear, stallVerdict, shouldReportStallFor, stallReportChunk } from "../../terminal-feedback.js";
 import { previewRoleFor } from "../../preview-port.js";
 import { Kernel } from "../../../kernel-host/kernel.js";
@@ -912,52 +913,99 @@ async function fetchTemplateLock(id: string): Promise<string | null> {
   }
 }
 
-// A dep-cache lookup missed, but the app may SHIP a snapshot for this exact key.
-// Fetch it and hand it to the store, so the caller's `depCacheRestore` then hits.
-// Returns true only if the snapshot is now in the store. Every failure path —
-// no manifest, no entry for this key, a fetch error, a malformed archive — returns
-// false and leaves the caller to install normally.
+// The embedder's own manifest (BootOptions.depCacheManifest). Same lifecycle as the
+// built-in one: fetched at most once, `null` remembered as unreadable. Unlike the
+// built-in one, failing to read it is always loud: the embedder asked for it by
+// URL, so a 404 or an HTML page there is a mistake, not an opt-out.
+let embedderManifest: Record<string, { asset: string; bytes?: number }> | null | undefined;
+let embedderManifestPromise: Promise<typeof embedderManifest> | null = null;
+
+function loadEmbedderDepCacheManifest() {
+  if (!embedderDepCacheManifest) return Promise.resolve(null);
+  if (embedderManifest !== undefined) return Promise.resolve(embedderManifest);
+  if (!embedderManifestPromise) {
+    embedderManifestPromise = (async () => {
+      try {
+        const r = await fetch(embedderDepCacheManifest);
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        const parsed = await r.json();
+        if (!isManifest(parsed)) throw new Error("not a JSON object");
+        embedderManifest = parsed;
+      } catch (err) {
+        embedderManifest = null;
+        const line = `  [depcache] could not read depCacheManifest ${describeManifestUrl(embedderDepCacheManifest)} (${errMsg(err)}); installs run as usual.`;
+        post("log", { line, stream: "stderr" });
+        console.warn(`[vivari]${line}`);
+      }
+      return embedderManifest;
+    })();
+  }
+  return embedderManifestPromise;
+}
+
+// A dep-cache lookup missed, but the embedder or the app may SHIP a snapshot for
+// this exact key. Fetch it and hand it to the store, so the caller's
+// `depCacheRestore` then hits. Returns true only if the snapshot is now in the
+// store. Every failure path (no manifest, no entry for this key, a fetch error, a
+// malformed archive) moves on to the next source and in the end returns false,
+// leaving the caller to install normally.
 async function tryFetchShippedSnapshot(key: string, pm: string): Promise<boolean> {
   if (depCacheAssetTried.has(key)) return false;
-  const manifest = await loadDepCacheManifest();
-  const entry = manifest && manifest[key];
-  if (!entry || !entry.asset) return false;
-  depCacheAssetTried.add(key);
+  const sources = [
+    {
+      label: "embedder",
+      load: loadEmbedderDepCacheManifest,
+      resolve: embedderDepCacheManifest ? assetResolverFor(embedderDepCacheManifest) : null,
+    },
+    { label: "prebuilt", load: loadDepCacheManifest, resolve: vendorUrl },
+  ];
+  let listed = false;
+  try {
+    for (const src of sources) {
+      if (!src.resolve) continue;
+      const entry = snapshotEntry(await src.load(), key, src.resolve);
+      if (!entry) continue;
+      listed = true;
+      if (await importShippedSnapshot(entry, key, pm, src.label)) return true;
+    }
+    return false;
+  } finally {
+    // Only once every source has had its turn, so a source that is slow to load
+    // cannot mark the key tried before a later one was asked.
+    if (listed) depCacheAssetTried.add(key);
+  }
+}
+
+async function importShippedSnapshot(entry: { url: string; bytes?: number }, key: string, pm: string, label: string) {
   const mb = entry.bytes ? ` ${(entry.bytes / 1048576).toFixed(1)} MB` : "";
   // Announce BEFORE the download: this is the one moment where a working restore
   // and a wedged VM look identical, and the download is the slow part.
-  post("log", { line: `  [depcache] fetching prebuilt node_modules for ${pm}${mb}…`, dim: true });
+  post("log", { line: `  [depcache] fetching ${label} node_modules for ${pm}${mb}…`, dim: true });
   const t0 = Date.now();
   try {
-    const r = await fetch(vendorUrl(entry.asset));
+    const r = await fetch(entry.url);
     if (!r.ok) {
-      post("log", { line: `  [depcache] prebuilt snapshot unavailable (HTTP ${r.status}) — installing normally.`, dim: true });
+      post("log", { line: `  [depcache] ${label} snapshot unavailable (HTTP ${r.status}).`, dim: true });
       return false;
     }
     const archive = await decodeShippedSnapshot(new Uint8Array(await r.arrayBuffer()));
-    if (!archive) {
-      post("log", { line: "  [depcache] prebuilt snapshot was not usable — installing normally.", dim: true });
-      return false;
-    }
-    const res = await kernelFsRef.fs.depCacheImport(key, archive);
+    // null from either step: the archive did not decode, or the store validated it
+    // and rejected it (truncated download, wrong asset, an error page served with
+    // a 200). Not fatal.
+    const res = archive && (await kernelFsRef.fs.depCacheImport(key, archive));
     if (!res) {
-      // The store validated the archive and rejected it (truncated download, wrong
-      // asset, an error page served with a 200). Not fatal — just install.
-      post("log", { line: "  [depcache] prebuilt snapshot was not usable — installing normally.", dim: true });
+      post("log", { line: `  [depcache] ${label} snapshot was not usable.`, dim: true });
       return false;
     }
     post("log", {
       line:
-        `  [depcache] prebuilt snapshot ready (${res.entries.toLocaleString()} entries, ` +
+        `  [depcache] ${label} snapshot ready (${res.entries.toLocaleString()} entries, ` +
         `${(res.bytes / 1048576).toFixed(1)} MB, ${Date.now() - t0}ms).`,
       dim: true,
     });
     return true;
   } catch (err) {
-    post("log", {
-      line: `  [depcache] prebuilt snapshot fetch failed (${(err && err.message) || err}) — installing normally.`,
-      dim: true,
-    });
+    post("log", { line: `  [depcache] ${label} snapshot fetch failed (${errMsg(err)}).`, dim: true });
     return false;
   }
 }
@@ -1338,6 +1386,13 @@ let vfsCompression = true;
 let depCacheOn = true;
 // Optional network relay URL (BootOptions.netRelay), applied once the kernel exists.
 let netRelayUrl: string | null = null;
+// The embedder's own /bin programs (BootOptions.commands), installed once the
+// built-ins and the lazy registrations are in place. Not persisted: /bin is
+// rebuilt every boot, so these are written every boot too.
+let embedderCommands: Record<string, unknown> | null = null;
+// An embedder's dep-cache manifest (BootOptions.depCacheManifest), an absolute URL
+// the SDK resolved against the page. Consulted before the built-in one.
+let embedderDepCacheManifest: string | null = null;
 
 // A bound port isn't the same as a *serving* one: Vite 8 (rolldown) binds :port
 // a few times during startup (bind → close → rebind), so the first `listen`
@@ -2017,6 +2072,13 @@ async function boot() {
   // time their command is actually spawned, instead of on every boot.
   registerLazyTools();
 
+  // After both, so the embedder's name check sees every built-in, eager or lazy.
+  // A refused or malformed entry throws, which rejects boot() with its message.
+  if (embedderCommands) {
+    const names = kernel.installCommands(embedderCommands);
+    if (names.length) post("log", { line: `  [boot] installed ${names.length} embedder command(s): ${names.join(", ")}`, dim: true });
+  }
+
   post("ready", {});
   post("log", { line: `  [boot] kernel ready in ${Date.now() - t0}ms.`, dim: true });
   post("log", { line: "Kernel ready — pick a project and press Run." });
@@ -2675,6 +2737,8 @@ self.onmessage = async (event) => {
     vfsCompression = m.compress !== false;
     depCacheOn = m.depCache !== false;
     netRelayUrl = typeof m.netRelay === "string" && m.netRelay ? m.netRelay : null;
+    embedderCommands = m.commands && typeof m.commands === "object" ? m.commands : null;
+    embedderDepCacheManifest = typeof m.depCacheManifest === "string" && m.depCacheManifest ? m.depCacheManifest : null;
     // `error` (not just `log`) so the SDK's boot() has something to reject on —
     // otherwise a kernel that dies here never posts `ready` and the caller waits
     // out its whole timeout with no idea why.
@@ -3012,13 +3076,55 @@ self.onmessage = async (event) => {
       const dir = String(m.dir || "").replace(/\/+$/, "");
       try {
         if (!dir || kernel.exists(dir + "/node_modules")) {
-          post("vv-reply", { reqId: m.reqId, ok: true, restored: false });
+          post("vv-reply", { reqId: m.reqId, ok: true, restored: false, present: !!dir });
           return;
         }
         const restored = await tryRestoreDeps(dir, detectPm(dir));
         post("vv-reply", { reqId: m.reqId, ok: true, restored });
       } catch (err) {
         post("vv-reply", { reqId: m.reqId, ok: false, error: errMsg(err) });
+      }
+    })();
+    return;
+  }
+
+  // Vivari.exportDeps(): the keys a later boot will look this project up under,
+  // and its node_modules packed as a snapshot. The snapshot is the tree container
+  // Vivari.snapshot() writes, which decodeShippedSnapshot reads, so it is directly
+  // an asset for a BootOptions.depCacheManifest.
+  if (m.type === "vv-export-deps") {
+    if (!kernel || !kernelFsRef) { replyNotReady(m.reqId); return; }
+    (async () => {
+      try {
+        const dir = String(m.dir || "").replace(/\/+$/, "");
+        const pm = detectPm(dir);
+        const keys = dir ? await computeDepSaveKeys(dir, pm) : null;
+        if (!keys) {
+          const err = new Error(`exportDeps: no package.json or lockfile in ${dir || "(empty path)"}`);
+          (err as any).code = "ENOENT";
+          throw err;
+        }
+        if (!kernel.exists(dir + "/node_modules")) {
+          const err = new Error(`exportDeps: no node_modules in ${dir}; install first`);
+          (err as any).code = "ENOENT";
+          throw err;
+        }
+        const r = await kernelFsRef.fs.snapshotTree(dir + "/node_modules", []);
+        self.postMessage(
+          {
+            type: "vv-reply",
+            reqId: m.reqId,
+            ok: true,
+            pm,
+            keys: [keys.primary, ...keys.aliases],
+            bytes: r.bytes,
+            files: r.files,
+            entries: r.entries,
+          },
+          [r.bytes.buffer],
+        );
+      } catch (err) {
+        replyErr(m.reqId, err);
       }
     })();
     return;

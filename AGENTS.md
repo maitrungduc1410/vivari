@@ -39,6 +39,7 @@ packages/
                    go with fs-unregister.
     kernel-fs.js   kernel-side sync fs helper.
     coreutils.js   echo/cat/ls/pwd/... + a small `sh`.
+    programs/text-utils.js  grep/head/tail/wc/touch/cp/mv for /bin (String.raw sources; an unknown flag is refused).
     net-relay.js   client for the OPTIONAL network relay (BootOptions.netRelay): Wisp v1 +
                    listen/accept extension over one WebSocket; wire format in its header.
                    Reference relay: scripts/net-relay.mjs (see ARCHITECTURE §8.4b).
@@ -1116,6 +1117,10 @@ The North Star is running the real npm/yarn/pnpm CLIs, not our from-scratch `pro
 
 Spawns resolve `/bin/<name>.js`, but a program that searches PATH itself (`which`, and Node CLIs that check for a package manager before using it) stats `<dir>/<name>`. `/bin` used to hold only the `.js` files, and the lazy programs (npm, yarn, pnpm, corepack, tsc) appeared only on their first spawn, so Nuxt's CLI stopped at "`pnpm` was not found" in a VM where `pnpm add` works. Every coreutil now gets a `/bin/<name>` symlink to `<name>.js` (`linkBin`), and `registerLazyProgram` writes the same link plus a placeholder `<name>.js` when there is none. The loader overwrites the placeholder, so it only runs (printing "not found", exit 127) when the load failed. `ensureCommandLoaded` accepts `/bin/<name>` and `/bin/<name>.js` too, for a guest that spawns the path it found. Side effect: `ls /bin` lists each program twice; tab completion de-duplicates. Gate: `scripts/spike-path-programs.mjs`.
 
+
+### An embedder's `/bin` programs go through `installCommands`, and win over lazy loads
+
+`/bin` is rebuilt every boot and is not mirrored to OPFS, so a program an embedder writes there itself is gone after a reload. `BootOptions.commands` reaches `Kernel#installCommands` at the end of boot, after `installCoreutils()` and `registerLazyTools()`, which is what lets it see every built-in name. Three rules in it are load-bearing: a taken name is refused unless the entry says `override` (replacing `sh`, `pytest` or `uvicorn` by accident breaks a feature with no error); an override of a lazy program deletes its loader, or the first spawn would unpack the real tool over the embedder's; and `ensureCommandLoaded` rewrites every embedder program after a lazy load succeeds, because one loader writes several shims (`tsc` and `tsgo` share one), so a twin's load would otherwise undo the override. Gate: `spike-bin-commands.mjs`, whose last check goes red without the rewrite.
 ### Real yarn (classic) is the studio shell's `yarn` — same pattern as npm
 Yarn is wired exactly like npm, one tier up: `scripts/vendor-yarn.mjs` packs `yarn@1.22.22` into `packages/studio/public/vendor/yarn-pack.bin` (same archive format; gitignored; `npm run vendor:yarn`, auto-run by `predev`/`prebuild:studio`). `packages/kernel-host/load-real-yarn.js` (`ensureRealYarn`) unpacks it into `/usr/lib/node_modules/yarn` and writes `/bin/yarn.js` + `/bin/yarnpkg.js` shims. Unlike npm (loaded eagerly at boot), yarn is loaded **on demand** — the kernel worker registers it as a lazy program (`registerLazyTools`) and the first `yarn` spawn triggers the unpack (`kernel.ensureCommandLoaded`). Differences from npm worth knowing:
 - yarn's `lib/cli.js` is a single ~5 MB webpack bundle — far bigger than the 1 MiB SAB `writeFile` window, but that's a non-issue now: the loader delivers the whole tree via `kernel.writeFilesBatch` (one transferable `ArrayBuffer`), which carries the big bundle inline. No `writeLarge` per-file path needed.

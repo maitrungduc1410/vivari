@@ -18,6 +18,14 @@ export type Encoding = "utf-8" | "utf8";
 export type DocumentIsolationPolicy = "isolate-and-require-corp" | "isolate-and-credentialless" | "none";
 
 /** Options for {@link Vivari.boot}. */
+/** A {@link BootOptions.commands} entry that needs more than its source. */
+export interface CommandDefinition {
+  /** CommonJS source of the program. */
+  source: string;
+  /** Replace a built-in program of the same name. Default `false`. */
+  override?: boolean;
+}
+
 export interface BootOptions {
   /**
    * Whole-file lazy compression in the VFS. On by default — it cuts the file
@@ -35,6 +43,30 @@ export interface BootOptions {
    * delete it.
    */
   depCache?: boolean;
+  /**
+   * A dependency-cache manifest of your own, consulted before the built-in one when a
+   * project has a lockfile and no `node_modules`. The shape is the one Vivari ships
+   * (`vendor/depcache/index.json`): `{ "<key>": { "asset": "<url>", "bytes"?: n } }`,
+   * where each key comes from {@link Vivari.exportDeps} and each asset is the
+   * snapshot it returned, stored wherever you host files. Relative asset URLs resolve
+   * against the manifest's URL; a relative manifest URL resolves against the page.
+   * The assets must be fetchable from the page (same-origin, or CORS plus a
+   * COEP-compatible `Cross-Origin-Resource-Policy`). A manifest or asset that cannot
+   * be read is logged and the install runs as usual. Ignored when `depCache` is false.
+   */
+  depCacheManifest?: string;
+  /**
+   * Programs of your own to put on `/bin`, installed on every boot (`/bin` is rebuilt
+   * each boot and is not persisted, so writing there yourself does not survive a
+   * reload). Each maps a command name to CommonJS source, run like any `/bin`
+   * program: `process.argv.slice(2)` holds its arguments. Reachable as `name` and as
+   * `/bin/name` from the shell and from `child_process`.
+   *
+   * A name that is already a built-in (`sh`, `node`, `npm`, `grep`, ...) makes
+   * `boot()` reject, because several of those carry behaviour other features depend
+   * on. Pass `{ source, override: true }` to replace one on purpose.
+   */
+  commands?: Record<string, string | CommandDefinition>;
   /**
    * URL of an OPTIONAL network relay (`ws://…` / `wss://…`). Off by default: the
    * VM's network is loopback-only and `net.connect()` to any other host is refused.
@@ -327,6 +359,39 @@ export interface RestoreResult {
   /** Files written (directories and symlinks are not counted). */
   files: number;
   /** Every entry written: files, directories and symlinks. */
+  entries: number;
+}
+
+/** Options for {@link Vivari.ensureDeps} and {@link Vivari.exportDeps}. */
+export interface DepsOptions {
+  signal?: AbortSignal;
+}
+
+/** What {@link Vivari.ensureDeps} found or did. */
+export interface EnsureDepsResult {
+  /**
+   * `"present"`: `node_modules` was already there, nothing was done.
+   * `"restored"`: it was restored from the dependency cache or a manifest snapshot.
+   * `"missing"`: nothing matched this project's lockfile; run the install.
+   */
+  status: "present" | "restored" | "missing";
+}
+
+/** What {@link Vivari.exportDeps} packed. */
+export interface ExportDepsResult {
+  /**
+   * The keys a later boot looks this project up under: the lockfile's hash first,
+   * then the `package.json` one (so a copy of the project that has no lockfile yet
+   * also hits). List the snapshot under each in a {@link BootOptions.depCacheManifest}.
+   */
+  keys: string[];
+  /** The package manager the keys were computed for, read from the lockfile on disk. */
+  pm: string;
+  /** `node_modules`, packed. Opaque, gzipped; host it as the manifest's asset. */
+  snapshot: Uint8Array;
+  /** Files packed (directories and symlinks are not counted). */
+  files: number;
+  /** Every entry packed. */
   entries: number;
 }
 

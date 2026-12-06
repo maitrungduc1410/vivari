@@ -356,6 +356,9 @@ export class Kernel {
     // and awaited by the SDK spawn path before launch().
     this.lazyLoaders = new Map(); // command name -> async loader fn (shared per asset)
     this.lazyNotices = new Map(); // command name -> one-line "loading on first use" notice
+    // BootOptions.commands, kept so a lazy loader that writes several shims (tsc +
+    // tsgo share one) cannot overwrite an embedder's override when it runs later.
+    this.embedderCommands = new Map(); // command name -> source
     this.lazyInflight = new Map(); // loader fn -> Promise (dedupe concurrent first-uses)
   }
 
@@ -416,6 +419,11 @@ export class Kernel {
     }
     try {
       await inflight;
+      // A loader writes every shim its asset carries, which can include a name the
+      // embedder replaced (overriding `tsc` while `tsgo` is still lazy). Theirs wins.
+      for (const [name, source] of this.embedderCommands || []) {
+        try { this.writeFile("/bin/" + name + ".js", source); } catch { /* best effort */ }
+      }
       // Success: drop every command name mapped to this loader so future spawns
       // skip the gate entirely.
       for (const [name, fn] of this.lazyLoaders) {
@@ -502,6 +510,53 @@ export class Kernel {
       this.writeFile("/bin/" + name + ".js", source);
       this.linkBin(name);
     }
+  }
+
+  /**
+   * Install an embedder's own programs into /bin (BootOptions.commands). `commands`
+   * maps a name to CommonJS source, or to `{ source, override }`. Runs after
+   * installCoreutils and the lazy registrations, because /bin is rebuilt on every
+   * boot and is not persisted: writing here is what makes a command survive a
+   * reload, and both `foo` and `/bin/foo` find it.
+   *
+   * A name that is already on /bin is refused unless `override` is set. Several of
+   * those programs are seams rather than conveniences (`sh`, `node`, `npm`,
+   * `python`, `pytest`, `uvicorn`), and replacing one by accident breaks the
+   * feature built on it without an error. Overriding a lazy program also drops its
+   * loader, or the first spawn would download the real one over the embedder's.
+   *
+   * Throws on a bad name or a refused override, naming the command. Returns the
+   * names installed.
+   */
+  installCommands(commands) {
+    if (commands == null) return [];
+    if (typeof commands !== "object" || Array.isArray(commands)) {
+      throw new TypeError("commands must be an object mapping a command name to its source");
+    }
+    const plan = [];
+    for (const [name, def] of Object.entries(commands)) {
+      const source = typeof def === "string" ? def : def && typeof def.source === "string" ? def.source : null;
+      const override = !!(def && typeof def === "object" && def.override);
+      if (!/^[A-Za-z0-9_][A-Za-z0-9._+-]*$/.test(name) || name.endsWith(".js")) {
+        throw new TypeError(`commands: "${name}" is not a usable command name (letters, digits, . _ + -, no ".js" suffix)`);
+      }
+      if (source == null) throw new TypeError(`commands: "${name}" needs a source string`);
+      if (!override && (this.isFile("/bin/" + name + ".js") || this.lazyLoaders.has(name))) {
+        throw new Error(`commands: "${name}" is already a built-in program; pass { source, override: true } to replace it`);
+      }
+      plan.push([name, source]);
+    }
+    // Validate everything before writing anything, so a bad entry cannot leave
+    // half the set installed.
+    this.mkdirp("/bin");
+    for (const [name, source] of plan) {
+      this.lazyLoaders.delete(name);
+      this.lazyNotices.delete(name);
+      this.embedderCommands.set(name, source);
+      this.writeFile("/bin/" + name + ".js", source);
+      this.linkBin(name);
+    }
+    return plan.map(([name]) => name);
   }
 
   /**

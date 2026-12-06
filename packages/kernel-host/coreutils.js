@@ -14,6 +14,7 @@ import { PYTHON_PROGRAM } from "./programs/python.js";
 import { REPL_KIT_SRC } from "./programs/repl-kit.js";
 import { WATCH_KIT_SRC } from "./programs/watch-kit.js";
 import { RUFF_PROGRAM } from "./programs/ruff.js";
+import { TEXT_UTILS } from "./programs/text-utils.js";
 
 // The bare-command spellings of the launcher's `-m` entrypoints, as
 // `<command>: <module>`. `pip3` sits beside `pip` the way `python3` sits beside
@@ -1220,4 +1221,6 @@ function runInteractive() {
 if (argv[2]) runBatch();
 else runInteractive();
 `,
+  // grep, head, tail, wc, touch, cp, mv (programs/text-utils.js).
+  ...TEXT_UTILS,
 };

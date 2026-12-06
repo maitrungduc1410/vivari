@@ -490,7 +490,9 @@ console.log("\n== an unreadable manifest is loud; an uncovered template is not =
 
   const lookup = worker.slice(worker.indexOf("async function tryFetchShippedSnapshot"));
   const untilReturn = lookup.slice(0, lookup.indexOf("depCacheAssetTried.add(key)"));
-  ok(/if \(!entry \|\| !entry\.asset\) return false;/.test(untilReturn), "a template with no entry returns quietly");
+  // A missing or malformed entry is decided in depcache-sources.js (snapshotEntry
+  // returns null), and the lookup moves on to the next source without a word.
+  ok(/snapshotEntry\(/.test(untilReturn) && /if \(!entry\) continue;/.test(untilReturn), "a template with no entry returns quietly");
   ok(!/reportAbsentManifest|console\.warn/.test(untilReturn), "…and says nothing, because that is the normal case");
 
   // Run the formatter, one call per condition, rather than grepping for a

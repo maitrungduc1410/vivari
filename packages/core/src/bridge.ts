@@ -692,8 +692,20 @@ export class KernelBridge {
   }
 
   /** Start the kernel (spawns fs/fetcher workers + VFS, then posts `ready`). */
-  boot(compress = true, netRelay?: string, depCache = true) {
-    this.worker.postMessage({ type: "init", compress, netRelay: netRelay || undefined, depCache });
+  boot(
+    compress = true,
+    netRelay?: string,
+    depCache = true,
+    extra: { commands?: Record<string, unknown>; depCacheManifest?: string } = {},
+  ) {
+    this.worker.postMessage({
+      type: "init",
+      compress,
+      netRelay: netRelay || undefined,
+      depCache,
+      commands: extra.commands,
+      depCacheManifest: extra.depCacheManifest,
+    });
   }
 
   /**

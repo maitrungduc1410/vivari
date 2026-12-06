@@ -29,6 +29,9 @@ import type {
   Unsubscribe,
   VivariEventMap,
   VivariListener,
+  DepsOptions,
+  EnsureDepsResult,
+  ExportDepsResult,
 } from "./types.js";
 
 const DEFAULT_BOOT_TIMEOUT = 60_000;
@@ -199,7 +202,13 @@ export class Vivari {
         // bare embedder won't. The SW defaults it on (for the studio), so opt out here.
         bridge.setDevtoolsEnabled(options.devtools ?? false);
       }
-      bridge.boot(options.compress ?? true, options.netRelay, options.depCache ?? true);
+      bridge.boot(options.compress ?? true, options.netRelay, options.depCache ?? true, {
+        commands: options.commands,
+        // Resolved here, against the page: the kernel worker's own base is its script URL.
+        depCacheManifest: options.depCacheManifest
+          ? new URL(options.depCacheManifest, globalThis.location?.href).href
+          : undefined,
+      });
     } catch (err) {
       // teardown() settles `ready` through the TEARDOWN_MESSAGE above, so this
       // drains rather than waiting out the timeout.
@@ -284,6 +293,41 @@ export class Vivari {
     );
     if (m.ok === false) throw replyError(m, "restore", mountPoint);
     return { files: (m.files as number) | 0, entries: (m.entries as number) | 0 };
+  }
+
+  /**
+   * Make sure `dir/node_modules` is there before you run anything in `dir`. If it
+   * is missing, the dependency cache is tried for the project's lockfile (then
+   * `package.json`), and on a miss the snapshots listed in
+   * {@link BootOptions.depCacheManifest} and Vivari's own. Nothing is installed:
+   * on `"missing"`, run the package manager yourself.
+   *
+   * With `depCache: false` the cache and the manifests are off, so this only tells
+   * `"present"` from `"missing"`.
+   */
+  async ensureDeps(dir: string, options: DepsOptions = {}): Promise<EnsureDepsResult> {
+    const m = await this.internal.request("vv-ensure-deps", { dir }, { signal: options.signal });
+    if (m.ok === false) throw replyError(m, "ensureDeps", dir);
+    return { status: m.present ? "present" : m.restored ? "restored" : "missing" };
+  }
+
+  /**
+   * Pack `dir/node_modules` for a {@link BootOptions.depCacheManifest}, with the
+   * keys a later boot will look it up under. Run it once, after an install you want
+   * to pin; host `snapshot` somewhere the page can fetch and list it under each key.
+   * The keys are hashes of the lockfile and `package.json` as they are on disk now,
+   * so a changed lockfile needs a new export.
+   */
+  async exportDeps(dir: string, options: DepsOptions = {}): Promise<ExportDepsResult> {
+    const m = await this.internal.request("vv-export-deps", { dir }, { signal: options.signal });
+    if (m.ok === false) throw replyError(m, "exportDeps", dir);
+    return {
+      keys: (m.keys as string[]) ?? [],
+      pm: String(m.pm || "npm"),
+      snapshot: m.bytes as Uint8Array,
+      files: (m.files as number) | 0,
+      entries: (m.entries as number) | 0,
+    };
   }
 
   /**

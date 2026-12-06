@@ -322,6 +322,8 @@ const SPIKES = [
   // refused before anything is written. needsWasm: real VFS.
   { name: "tree-snapshot", file: "spike-tree-snapshot.mjs", net: false, needsWasm: true, timeout: 120000 },
   { name: "host-watch", file: "spike-host-watch.mjs", net: false, needsWasm: true, timeout: 120000 },
+  { name: "bin-commands", file: "spike-bin-commands.mjs", net: false, needsWasm: true, timeout: 180000 },
+  { name: "dep-export", file: "spike-dep-export.mjs", net: false, needsWasm: true, timeout: 120000 },
   // Terminal size: a launch size, inherited by children, changed by Kernel#resize into
   // stdout 'resize' + SIGWINCH. needsWasm: it boots a kernel.
   { name: "terminal-size", file: "spike-terminal-size.mjs", net: false, needsWasm: true, timeout: 120000 },

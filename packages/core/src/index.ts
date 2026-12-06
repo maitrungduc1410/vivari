@@ -38,6 +38,10 @@ export type {
 
 export type {
   BootOptions,
+  CommandDefinition,
+  DepsOptions,
+  EnsureDepsResult,
+  ExportDepsResult,
   ConnectionEvent,
   ConnectionListener,
   DirectoryNode,

@@ -39,6 +39,9 @@ Boots the kernel + workers + VFS and (unless disabled) registers the preview Ser
 | `previewWildcardTag` | `string` | — | hostname suffix for mode C when the domain also serves other apps |
 | `previewPopout` | `"same-origin" \| "isolated"` | `"same-origin"` | where "Open in new tab" lands, in mode B |
 | `documentIsolationPolicy` | `"isolate-and-require-corp" \| "isolate-and-credentialless" \| "none"` | — (probed) | the page's own `Document-Isolation-Policy`, mirrored onto same-origin previews (Chromium); see [cross-origin isolation](./cross-origin-isolation.md) |
+| `depCache` | `boolean` | `true` | keep `node_modules` snapshots in OPFS, keyed by the lockfile; see `ensureDeps()` below |
+| `depCacheManifest` | `string` | — | URL of your own snapshot manifest, tried before Vivari's; see [pinning dependencies](#pinning-dependencies-for-every-user) |
+| `commands` | `Record<string, string \| { source, override? }>` | — | your own programs on `/bin`, installed on every boot; see [below](#your-own-commands) |
 
 `boot()` always settles. It **rejects** with a [`VivariError`](#errors) if the page isn't cross-origin isolated (`ERR_NOT_ISOLATED`), the kernel worker fails to load (`ERR_WORKER`), the kernel reports a boot failure (`ERR_BOOT_FAILED`), the timeout expires (`ERR_BOOT_TIMEOUT`), or the signal aborts (`ERR_ABORTED`) — and tears down the half-built instance on the way out.
 
@@ -48,6 +51,24 @@ const vivari = await Vivari.boot({ timeout: 30_000, signal: controller.signal })
 ```
 
 The `preview*` options control how far previews are isolated from your page. The default (mode A) runs them same-origin with no extra infrastructure; modes B and C move previews onto their own origin and need assets hosted there. See [Deployment](./deployment#preview-isolation-modes-optional) for the comparison and what each mode requires you to host.
+
+### Your own commands
+
+`/bin` is rebuilt on every boot and is not persisted, so a file you write there yourself is gone after a reload. Pass `commands` instead: each entry is CommonJS source, written to `/bin/<name>.js` on every boot and reachable as `name` or `/bin/name` from the shell, `spawn()` and `child_process`. Arguments are in `process.argv.slice(2)`.
+
+```ts
+const vivari = await Vivari.boot({
+  commands: {
+    hello: "console.log('hello ' + process.argv.slice(2).join(' '))",
+    // A thin wrapper around a tool installed in the VM (see "Pinning dependencies").
+    mycli: "require('/opt/tools/node_modules/my-cli/bin/cli.js')",
+  },
+});
+```
+
+A name that is already a built-in (`sh`, `node`, `npm`, `python`, `grep`, ...) makes `boot()` reject with `ERR_BOOT_FAILED`, because several of those carry behaviour other features depend on (`sh` drives the terminal, `pytest` and `uvicorn` are bridges, not the real tools). To replace one on purpose, pass `{ source, override: true }`.
+
+Besides `sh` and `ls`, `/bin` ships `cat`, `echo`, `mkdir`, `rm`, `grep`, `head`, `tail`, `wc`, `touch`, `cp` and `mv`. They cover the common flags of the GNU tools, not all of them, and refuse a flag they do not know rather than ignore it (`grep -P`, `tail -f`).
 
 :::note Preview DevTools
 By default the SDK does **not** inject Vivari's in-preview DevTools backend. That backend needs a same-origin `/vv-devtools/chobitsu.js`, so enabling it without hosting that file would make every preview 404. Pass `devtools: true` **and** serve `chobitsu.js` from your origin to turn it on.
@@ -100,6 +121,44 @@ const snap = await loadFromSomewhere();
 if (snap) await vivari.restore(snap, { mountPoint: "/app" });
 else await (await vivari.spawn("npm", ["install"], { cwd: "/app" })).exit;
 ```
+
+## `vivari.ensureDeps(dir, { signal? }): Promise<{ status }>`
+
+Make sure `dir/node_modules` is there before you run anything in `dir`. Nothing is installed: if it is missing, the dependency cache is tried for the project's lockfile (then `package.json`), then the snapshots in [`depCacheManifest`](#pinning-dependencies-for-every-user) and Vivari's own. `status` is `"present"` (it was already there), `"restored"`, or `"missing"` (nothing matched; run the install).
+
+```ts
+const { status } = await vivari.ensureDeps("/app");
+if (status === "missing") await (await vivari.spawn("npm", ["ci"], { cwd: "/app" })).exit;
+```
+
+The cache fills itself: after an install that writes a new lockfile, the kernel packs `node_modules` into OPFS, so the next boot in the same browser restores it. With `depCache: false` there is no cache and no manifest, and `ensureDeps()` only tells `"present"` from `"missing"`.
+
+## `vivari.exportDeps(dir, { signal? }): Promise<{ keys, pm, snapshot, files, entries }>`
+
+Pack `dir/node_modules` for a `depCacheManifest`, together with the keys a later boot looks it up under (hashes of the lockfile and `package.json` as they are on disk now, so a changed lockfile needs a new export). Rejects with `ENOENT` if `dir` has no `package.json` or no `node_modules`.
+
+### Pinning dependencies for every user
+
+The OPFS cache is per browser, so each user still pays for the first install. To ship a tree you installed once, export it and host it:
+
+```ts
+// Once, in a build step or an admin page:
+await (await vivari.spawn("npm", ["ci"], { cwd: "/opt/tools" })).exit;
+const { keys, snapshot } = await vivari.exportDeps("/opt/tools");
+// Upload `snapshot` as tools.bin next to index.json, which lists it under every key:
+const manifest = Object.fromEntries(keys.map((k) => [k, { asset: "tools.bin", bytes: snapshot.byteLength }]));
+```
+
+```ts
+// Every session:
+const vivari = await Vivari.boot({ depCacheManifest: "/deps/index.json" });
+await vivari.mount(toolsProject, { mountPoint: "/opt/tools" }); // the same package.json + lockfile
+await vivari.ensureDeps("/opt/tools"); // "restored": one download, no registry
+```
+
+Asset URLs resolve against the manifest's URL and a relative manifest URL against the page. The files must be fetchable from the page: same-origin, or CORS plus a `Cross-Origin-Resource-Policy` that cross-origin isolation accepts. A manifest that cannot be read is reported in the terminal and on the console, and installs then run as usual.
+
+To make the tools usable from anywhere, put `/opt/tools/node_modules/.bin` on `PATH` in the `env` you pass to `spawn()`, or wrap them with [`commands`](#your-own-commands).
 
 ## `vivari.spawn(command, args?, { cwd?, env?, signal?, terminal? }): Promise<VivariProcess>`
 
