@@ -10,7 +10,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@vivari/core": "^1.4.0"
+    "@vivari/core": "^1.5.0"
   },
   "devDependencies": {
     "typescript": "~6.0.2",
