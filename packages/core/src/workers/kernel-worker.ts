@@ -1390,6 +1390,8 @@ let netRelayUrl: string | null = null;
 // built-ins and the lazy registrations are in place. Not persisted: /bin is
 // rebuilt every boot, so these are written every boot too.
 let embedderCommands: Record<string, unknown> | null = null;
+// BootOptions.localhostSubdomains: "host" sends *.localhost names to the host.
+let localhostSubdomains: "vm" | "host" = "vm";
 // An embedder's dep-cache manifest (BootOptions.depCacheManifest), an absolute URL
 // the SDK resolved against the page. Consulted before the built-in one.
 let embedderDepCacheManifest: string | null = null;
@@ -2031,6 +2033,7 @@ async function boot() {
   kernel.onDebugTarget = (pid, added, info) => post("dbg-target", { pid, added, info });
   // Carry over a debug-mode toggle that arrived before the kernel booted.
   kernel.debugMode = debugMode;
+  kernel.localhostSubdomains = localhostSubdomains;
   kernel.onWsSend = (msg) => post("vv-ws", { msg });
   // An SSE stream chunk a process relayed OUT of the VM — forward it to the main
   // thread, which delivers it to the preview iframe's EventSource polyfill.
@@ -2738,6 +2741,7 @@ self.onmessage = async (event) => {
     depCacheOn = m.depCache !== false;
     netRelayUrl = typeof m.netRelay === "string" && m.netRelay ? m.netRelay : null;
     embedderCommands = m.commands && typeof m.commands === "object" ? m.commands : null;
+    localhostSubdomains = m.localhostSubdomains === "host" ? "host" : "vm";
     embedderDepCacheManifest = typeof m.depCacheManifest === "string" && m.depCacheManifest ? m.depCacheManifest : null;
     // `error` (not just `log`) so the SDK's boot() has something to reject on —
     // otherwise a kernel that dies here never posts `ready` and the caller waits

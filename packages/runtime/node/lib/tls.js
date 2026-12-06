@@ -85,13 +85,19 @@ export default function (exports, require, module, process, internalBinding) {
     if (options.path) notImpl("tls.connect to a UNIX socket");
     const host = String(options.host || options.servername || "localhost").replace(/^\[|\]$/g, "");
     let local = false;
+    let tcp = null;
     try {
-      local = internalBinding("tcp_wrap").isLocalDestination(host);
+      tcp = internalBinding("tcp_wrap");
+      local = tcp.isLocalDestination(host);
     } catch {}
     if (local) {
       // No in-VM TLS server exists, and going out to the network would reach the
       // user's real machine instead (same rule as fetch('https://localhost')).
-      const err = new Error("Vivari: there is no TLS inside the VM, so " + host + " cannot be reached over tls.connect");
+      const why = tcp && typeof tcp.explainLocalDestination === "function"
+        ? tcp.explainLocalDestination(host) + ", and there is no TLS inside the VM, so it cannot be reached over tls.connect." +
+          tcp.explainLocalDestination.hint(host)
+        : "there is no TLS inside the VM, so " + host + " cannot be reached over tls.connect";
+      const err = new Error("Vivari: " + why);
       err.code = "ERR_VIVARI_LOOPBACK_TLS";
       throw err;
     }

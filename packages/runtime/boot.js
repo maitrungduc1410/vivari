@@ -69,6 +69,7 @@ export function bootProcess({
     tty: spec.tty === undefined ? !spec.capture : !!spec.tty,
     winsize: spec.winsize || null,
     outputTty: !!spec.outputTty,
+    localhostSubdomains: spec.localhostSubdomains === "host" ? "host" : "vm",
     stdout: (chunk) => send("stdout", { chunk }),
     stderr: (chunk) => send("stderr", { chunk }),
     postRaw,

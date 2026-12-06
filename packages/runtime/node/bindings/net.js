@@ -34,7 +34,7 @@
 import { isIPv4, isIPv6, parseIPv6 } from "./ip.js";
 import { UV_CODES, errname, getErrorMap } from "./uv-errors.js";
 
-export function createNetBindings({ process, liveness, syscalls, netServers, pipeBridge, queueClose } = {}) {
+export function createNetBindings({ process, liveness, syscalls, netServers, pipeBridge, queueClose, localhostSubdomains = "vm" } = {}) {
   const nextTick = (fn, ...args) => process.nextTick(fn, ...args);
   // A handle's close callback must NOT run on the nextTick queue.
   //
@@ -179,16 +179,46 @@ export function createNetBindings({ process, liveness, syscalls, netServers, pip
     // "this host" (and servers commonly bind there, then dial themselves).
     return a === "::1" || a === "::" || a === "0.0.0.0" || /^127\./.test(a);
   };
-  const isLocalHostname = (host) => {
+  // Which rule makes `host` this machine, or null when none does. The rule is
+  // returned rather than a boolean so an error can name it: "is inside the VM"
+  // alone sent an embedder (#80) checking certificates on a host server the VM
+  // never dialled.
+  //
+  // `*.localhost` is the VM's by default, and the host's under
+  // BootOptions.localhostSubdomains = "host". Nothing in the VM listens on such a
+  // name (listen() takes a port, and frameworks print plain `localhost`), while a
+  // host dev server on https://<name>.localhost is a common way to get a secure
+  // context without DNS. Plain `localhost` and the loopback literals stay the VM's
+  // in both modes: that is where every in-VM dev server is reached.
+  const subdomainsAreLocal = localhostSubdomains !== "host";
+  const localRule = (host) => {
     const h = String(host).toLowerCase().replace(/\.$/, "");
+    if (h === "" || h === "localhost") return "localhost";
+    if (h.endsWith(".localhost")) return subdomainsAreLocal ? "*.localhost" : null;
     // "vivari" mirrors builtins/os.js's hostname() — a program that dials
     // os.hostname() is dialling itself.
-    if (h === "" || h === "localhost" || h.endsWith(".localhost") || h === "vivari") return true;
+    if (h === "vivari") return "os.hostname()";
     // lib/net.js only populates `_host` when the host wasn't already an IP, so
     // this shouldn't trigger — but a caller reaching the binding directly can
     // still put a literal here, and a loopback literal is a loopback literal.
-    return isLoopbackAddress(h);
+    return isLoopbackAddress(h) ? "a loopback address" : null;
   };
+  const isLocalHostname = (host) => localRule(host) !== null;
+  // For error messages: why `host` is the VM's, and, when the *.localhost rule is
+  // the reason, how an embedder sends those names to the host instead.
+  const explainLocalDestination = Object.assign(
+    (host) => {
+      const rule = localRule(host);
+      return rule ? `${host} is inside the VM (it matches ${rule})` : `${host} is inside the VM`;
+    },
+    {
+      hint: (host) =>
+        localRule(host) === "*.localhost"
+          ? ` If ${host} is a server on the host machine, boot Vivari with localhostSubdomains: "host" ` +
+            `so *.localhost names go to the host instead.`
+          : "",
+    },
+  );
   // The hostname the caller actually asked for, or null when it dialled an IP.
   // lib/net.js runs dns.lookup FIRST and hands connect() the resolved address,
   // stashing the original on the Socket as `_host` (null for an IP literal) and
@@ -659,7 +689,16 @@ export function createNetBindings({ process, liveness, syscalls, netServers, pip
   // is still a public host (retargeting it onto the in-VM server is the bug this
   // predicate exists to prevent), and a loopback port nobody serves is still
   // loopback and must still get ECONNREFUSED.
-  const tcp_wrap = { TCP, TCPConnectWrap, constants: TCPConstants, isLocalDestination: isLocalHostname };
+  // `localDestinationRule` answers the same question with the rule that matched,
+  // for error messages; it never disagrees with isLocalDestination.
+  const tcp_wrap = {
+    TCP,
+    TCPConnectWrap,
+    constants: TCPConstants,
+    isLocalDestination: isLocalHostname,
+    localDestinationRule: localRule,
+    explainLocalDestination,
+  };
 
   // ---- pipe_wrap: in-process UNIX-domain-socket / named-pipe loopback --------
   // Node's lib/net.js drives a pipe server as `new Pipe(SERVER); bind(path);

@@ -229,6 +229,11 @@ export class Kernel {
     this.clientPortMin = CROSS_PROCESS_PORT_MIN;
     this.clientPortMax = CROSS_PROCESS_PORT_MAX;
 
+    // Who answers a `*.localhost` name inside the VM: "vm" (default) or "host"
+    // (BootOptions.localhostSubdomains). Stamped into every process spec, so set it
+    // before the first spawn; a running process keeps the value it started with.
+    this.localhostSubdomains = "vm";
+
     // ---- optional network relay (net-relay.js) ----
     // Off unless setNetRelay(url) is called. Maps the relay's stream ids onto pipe
     // connIds so relay streams reuse the pipe relay above in both directions.
@@ -794,7 +799,7 @@ export class Kernel {
       // and the flowing path needs the same fact — process.stdin.isTTY was
       // hardcoded true, so `node` with no script could not tell an interactive
       // shell from a spawnSync and would sit at a prompt nobody could reach.
-      spec: { ...spec, pid, ppid: parentPid ?? 0, capture, winsize: proc.winsize, outputTty },
+      spec: { ...spec, pid, ppid: parentPid ?? 0, capture, winsize: proc.winsize, outputTty, localhostSubdomains: this.localhostSubdomains },
       // #16 stage 2b: a spawned thread gets its creator's MessageChannel end as a
       // transferable, delivered to the worker as parentPort at init.
       threadPort,

@@ -42,6 +42,7 @@ Boots the kernel + workers + VFS and (unless disabled) registers the preview Ser
 | `depCache` | `boolean` | `true` | keep `node_modules` snapshots in OPFS, keyed by the lockfile; see `ensureDeps()` below |
 | `depCacheManifest` | `string` | — | URL of your own snapshot manifest, tried before Vivari's; see [pinning dependencies](#pinning-dependencies-for-every-user) |
 | `commands` | `Record<string, string \| { source, override? }>` | — | your own programs on `/bin`, installed on every boot; see [below](#your-own-commands) |
+| `localhostSubdomains` | `"vm" \| "host"` | `"vm"` | who answers a `*.localhost` name inside the VM; see [below](#localhost-names) |
 
 `boot()` always settles. It **rejects** with a [`VivariError`](#errors) if the page isn't cross-origin isolated (`ERR_NOT_ISOLATED`), the kernel worker fails to load (`ERR_WORKER`), the kernel reports a boot failure (`ERR_BOOT_FAILED`), the timeout expires (`ERR_BOOT_TIMEOUT`), or the signal aborts (`ERR_ABORTED`) — and tears down the half-built instance on the way out.
 
@@ -69,6 +70,19 @@ const vivari = await Vivari.boot({
 A name that is already a built-in (`sh`, `node`, `npm`, `python`, `grep`, ...) makes `boot()` reject with `ERR_BOOT_FAILED`, because several of those carry behaviour other features depend on (`sh` drives the terminal, `pytest` and `uvicorn` are bridges, not the real tools). To replace one on purpose, pass `{ source, override: true }`.
 
 Besides `sh` and `ls`, `/bin` ships `cat`, `echo`, `mkdir`, `rm`, `grep`, `head`, `tail`, `wc`, `touch`, `cp` and `mv`. They cover the common flags of the GNU tools, not all of them, and refuse a flag they do not know rather than ignore it (`grep -P`, `tail -f`).
+
+### `localhost` names
+
+Inside the VM, `localhost`, `127.0.0.0/8` and `::1` are the VM's own loopback: that is where a dev server started in the VM is reached. By default `*.localhost` names (`app.localhost`) are too, and since the VM has no TLS, `https://app.localhost` fails with `ERR_VIVARI_LOOPBACK_TLS`.
+
+If your page is served by a host dev server on such a name (a common way to get HTTPS, and so cross-origin isolation, without DNS) and code in the VM needs to reach it, for example to fetch assets, boot with `localhostSubdomains: "host"`:
+
+```ts
+const vivari = await Vivari.boot({ localhostSubdomains: "host" });
+// in the VM: fetch("https://my-app.localhost/vendor/data.json") now reaches the host
+```
+
+`*.localhost` names then behave like any outside host for `fetch`, `http`, `https`, `tls.connect` and Python's HTTP clients. Plain `localhost` and the loopback addresses stay the VM's. The VM reaches nothing new this way: the browser's fetch could already reach the host, and only which names go there changes.
 
 :::note Preview DevTools
 By default the SDK does **not** inject Vivari's in-preview DevTools backend. That backend needs a same-origin `/vv-devtools/chobitsu.js`, so enabling it without hosting that file would make every preview 404. Pass `devtools: true` **and** serve `chobitsu.js` from your origin to turn it on.

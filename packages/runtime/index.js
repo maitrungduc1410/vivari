@@ -108,6 +108,10 @@ export function createRuntime({
   // Is what stdout and stderr write to the terminal? Then they are TTYs (see
   // asTerminal in builtins/process.js). The kernel decides it (createProcess).
   outputTty = false,
+  // Who answers a `*.localhost` name: "vm" (the virtual network, the default) or
+  // "host" (the page's own fetch, like any outside host). Kernel-wide, from
+  // BootOptions.localhostSubdomains; see localRule in node/bindings/net.js.
+  localhostSubdomains = "vm",
   stdout = () => {},
   stderr = () => {},
   codec = null,
@@ -545,7 +549,7 @@ export function createRuntime({
       process,
       lock: typeof syscalls.fileLock === "function" ? syscalls.fileLock : null,
     }));
-  const nodeModules = createNodeModules({ process, syscalls, netLiveness, netServers, codec, cryptoCodec, hostAsyncHooks, pipeBridge, queueClose: loop.queueClose, sqliteHost: getSqliteHost });
+  const nodeModules = createNodeModules({ process, syscalls, netLiveness, netServers, codec, cryptoCodec, hostAsyncHooks, pipeBridge, queueClose: loop.queueClose, sqliteHost: getSqliteHost, localhostSubdomains });
   const bufferModule = nodeModules.require("buffer");
   const Buffer = bufferModule.Buffer;
   const path = nodeModules.require("path");

@@ -68,6 +68,20 @@ export interface BootOptions {
    */
   commands?: Record<string, string | CommandDefinition>;
   /**
+   * Who answers a `*.localhost` name (`app.localhost`, `my-app.localhost`) inside
+   * the VM. `"vm"` (default): the VM's own loopback, like `localhost`. `"host"`: the
+   * machine running the page, like any outside host, so `fetch`, `http`, `https`,
+   * `tls.connect` and Python's HTTP clients reach a host dev server on
+   * `https://<name>.localhost`. This is the usual way to serve a cross-origin
+   * isolated page over HTTPS without DNS, and the page's own assets then live on
+   * such a name.
+   *
+   * Plain `localhost`, `127.0.0.0/8` and `::1` stay the VM's either way: that is
+   * where in-VM dev servers are reached. `"host"` reaches nothing the VM could not
+   * already reach through the browser's fetch; only which names go there changes.
+   */
+  localhostSubdomains?: "vm" | "host";
+  /**
    * URL of an OPTIONAL network relay (`ws://…` / `wss://…`). Off by default: the
    * VM's network is loopback-only and `net.connect()` to any other host is refused.
    * With a relay, an external dial becomes a TCP connection made by the relay, and

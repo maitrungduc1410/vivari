@@ -324,6 +324,9 @@ const SPIKES = [
   { name: "host-watch", file: "spike-host-watch.mjs", net: false, needsWasm: true, timeout: 120000 },
   { name: "bin-commands", file: "spike-bin-commands.mjs", net: false, needsWasm: true, timeout: 180000 },
   { name: "dep-export", file: "spike-dep-export.mjs", net: false, needsWasm: true, timeout: 120000 },
+  // GitHub #80: *.localhost goes to the VM by default and to the host under
+  // BootOptions.localhostSubdomains = "host"; plain localhost stays the VM's.
+  { name: "localhost-subdomains", file: "spike-localhost-subdomains.mjs", net: false, needsWasm: true, timeout: 120000 },
   // Terminal size: a launch size, inherited by children, changed by Kernel#resize into
   // stdout 'resize' + SIGWINCH. needsWasm: it boots a kernel.
   { name: "terminal-size", file: "spike-terminal-size.mjs", net: false, needsWasm: true, timeout: 120000 },

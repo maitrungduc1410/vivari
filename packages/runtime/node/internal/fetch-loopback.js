@@ -34,9 +34,11 @@ export default function (exports, require, module, process, internalBinding, pri
 
   // Absent on a binding that predates it → claim nothing (today's behaviour).
   let isLocalDestination = null;
+  let explainLocal = Object.assign((host) => `${host} is inside the VM`, { hint: () => "" });
   try {
     const tcp = internalBinding("tcp_wrap");
     if (tcp && typeof tcp.isLocalDestination === "function") isLocalDestination = tcp.isLocalDestination;
+    if (tcp && typeof tcp.explainLocalDestination === "function") explainLocal = tcp.explainLocalDestination;
   } catch {
     /* no tcp_wrap in this runtime — every fetch keeps going to the host */
   }
@@ -101,9 +103,10 @@ export default function (exports, require, module, process, internalBinding, pri
     const plain = new URL(u.href);
     plain.protocol = "http:";
     const e = new TypeError(
-      `fetch to ${u.href} cannot be served: ${bareHost(u)} is inside the VM, and the virtual network has no ` +
-        `TLS, so there is no in-VM HTTPS server to reach. It is not sent to the host machine either — that ` +
-        `would be an answer from a different computer. In-VM servers speak plain HTTP: use ${plain.href}.`,
+      `fetch to ${u.href} cannot be served: ${explainLocal(bareHost(u))}, and the virtual network has no ` +
+        `TLS, so there is no in-VM HTTPS server to reach. It is not sent to the host machine either. In-VM ` +
+        `servers speak plain HTTP: use ${plain.href}.` +
+        explainLocal.hint(bareHost(u)),
     );
     e.code = "ERR_VIVARI_LOOPBACK_TLS";
     return e;
