@@ -3874,7 +3874,7 @@ An embedder served their page from a host HTTPS dev server on `https://<name>.lo
 
 ### Measuring the VM's `sh` against a real shell
 
-The VM's `sh` (in `kernel-host/coreutils.js`) has grown one fix at a time, each after a user's script misbehaved, and `npm run` hands every package.json script to it. Before choosing between keeping it hand-written and swapping its parser for a real one (mvdan/sh, as `sh-syntax`), we measured the gap. `scripts/spike-sh-diff.mjs` runs 83 common idioms under `dash` and `bash --posix` on the host and under the VM's `sh`, and compares stdout, stderr and the exit code. A case the two oracles disagree on is dropped as non-portable (`echo -n` was the only one). Whole run: about 14 s.
+The VM's `sh` (in `kernel-host/coreutils.js`) has grown one fix at a time, each after a user's script misbehaved, and `npm run` hands every package.json script to it. Before choosing between keeping it hand-written and swapping its parser for a real one (mvdan/sh, as `sh-syntax`), we measured the gap. `scripts/spike-sh-diff.mjs` runs 83 basic POSIX constructs, picked by hand to cover each feature group rather than sampled from real scripts, under `dash` and `bash --posix` on the host and under the VM's `sh`, and compares stdout, stderr and the exit code. A case the two oracles disagree on is dropped as non-portable (`echo -n` was the only one). Whole run: about 14 s.
 
 Result: 33 of 83 match. The 50 gaps, recorded in the spike's `KNOWN_GAPS`:
 
@@ -3890,4 +3890,18 @@ Result: 33 of 83 match. The 50 gaps, recorded in the spike's `KNOWN_GAPS`:
 
 What already works: quoting basics, `;`/`&&`/`||`, `exit`, plain redirections to and from files, `/dev/null`, `2>&1`, pipes, `NAME=value cmd`, `export`, `cd`.
 
-Two things came out of it. Most of the gaps are in parsing and expansion, not in running processes, which is the half a real parser would replace while our executor (spawn, pipes, TTY, signals) stays. And one gap is not the shell at all: `process.chdir()` to a missing directory does not throw in the VM, so `cd nope || …` takes the wrong branch. The spike fails if any listed gap starts passing, so the list shrinks with each fix rather than going stale.
+So 33/83 is not a coverage figure: it depends on how many cases each group got. What the spike does establish is the list of causes. Most are in parsing and expansion, not in running processes. And one gap is not the shell at all: `process.chdir()` to a missing directory does not throw in the VM, so `cd nope || …` takes the wrong branch. The spike fails if any listed gap starts passing, so the list shrinks with each fix rather than going stale.
+
+**How often real scripts hit those gaps.** To get a frequency instead of a list, we parsed real `scripts` entries with a real shell parser (mvdan/sh, through `sh-syntax`) and tagged every feature each one uses: the studio's own `node_modules` plus the exact versions in the 61 shipped template locks, fetched from the registry, 14,348 scripts from 2,259 packages plus every template script and Run command. Two failed to parse (unterminated quotes in the package itself).
+
+| Population | Scripts | Use something the VM `sh` gets wrong | Not counting globs |
+| --- | --- | --- | --- |
+| Template scripts and Run commands | 347 | 0 | 0 |
+| Install-lifecycle scripts of those dependencies | 7 | 0 | 0 |
+| All dependency scripts (mostly their own build/test/release) | 14,001 | 6.1% | 1.7% |
+
+Globs are counted separately because an unmatched glob reaches the program literally, as it does here, and most tools that take one (`prettier`, `eslint`, `mocha`) expand it themselves, so many of those 616 scripts probably work already. Fixing the gaps in order of how many scripts each unblocks: globbing takes dependency scripts from 93.9% to 98.3%, `$(...)` to 98.9%, parameter expansion to 99.4%, then compound commands, `test`/`[` and backslashes the last 0.6%.
+
+This changes the earlier lean. The scripts a VM actually runs (templates, install hooks) need none of what is missing, and the broader ecosystem needs a short list that hand-written fixes cover; a 4.1 MB Go wasm parser (1.19 MB gzipped) is a lot to ship for the last fraction of a percent. What this corpus does not measure is people typing into the studio terminal, where `echo $PATH`, `ls *.js` and `for` loops are ordinary, and `.sh` files run with `sh script.sh`. The classifier and both corpora were one-off scripts and are not in the repo.
+
+**Then we fixed the first three by hand.** Globbing, `$(...)`/backticks and parameter expansion, in `kernel-host/programs/sh-expand.js` (about 300 lines). The lexer now keeps words raw and `sh` expands each one when its command runs, which also fixed the four lexing gaps (`#` inside quotes or a word, backslash escapes, `\"`) without separate work. One more gap was not the shell: the VM's `node -e code a b` took `a` as a script path and dropped it, so `""` and split fields looked lost. The spike grew 14 expansion cases (`${#V}`, `${V:+x}`, `${V:?msg}`, positional parameters, `"$@"` with none, `'\''`, nested `$(...)`, unmatched/quoted/bracket/dotfile globs), all matching both oracles. Result: 69 of 97 match, and every remaining gap is in a group we chose not to do yet: compound commands, `test`/`[`, `set`, `printf`, `read`, `command`, here-documents, `$((...))`, `~`, `!`, `\`-newline, fd duplication, and the `chdir` bug.

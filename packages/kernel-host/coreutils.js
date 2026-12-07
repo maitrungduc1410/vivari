@@ -15,6 +15,7 @@ import { REPL_KIT_SRC } from "./programs/repl-kit.js";
 import { WATCH_KIT_SRC } from "./programs/watch-kit.js";
 import { RUFF_PROGRAM } from "./programs/ruff.js";
 import { TEXT_UTILS } from "./programs/text-utils.js";
+import { SH_EXPAND } from "./programs/sh-expand.js";
 
 // The bare-command spellings of the launcher's `-m` entrypoints, as
 // `<command>: <module>`. `pip3` sits beside `pip` the way `python3` sits beside
@@ -456,6 +457,9 @@ for (; i < cli.length; i++) {
     process.stderr.write('node: bad option: ' + name + '\\n');
     process.exit(9);
   }
+  // With -e/-p there is no script: every remaining token is an argument
+  // (\`node -e code a b\` sees argv [node, a, b]). Taking \`a\` as the entry lost it.
+  if (evalCode != null) { i--; break; }
   entry = a; break; // first non-flag token is the script
 }
 const rest = cli.slice(i + 1); // script's own args
@@ -630,49 +634,28 @@ if (evalCode != null) {
   // pipes (|), redirects (< > >> 2> 2>> 2>&1), builtins (cd, pwd, export, :,
   // true, false), a leading NAME=value assignment prefix (\`PORT=3000 node app.js\`;
   // with no command it mutates the shell's own env), and everything else spawned
-  // as a child process inheriting cwd/env. Quotes ("' ) are stripped by the lexer.
-  // Not supported: $VAR expansion, globs, background (&), subshells.
+  // as a child process inheriting cwd/env. Words are expanded per POSIX at run
+  // time (programs/sh-expand.js): parameters, $(...) and backticks, field
+  // splitting, globs, quote removal. Not supported: $((...)), ~, background (&),
+  // subshells and compound commands (if/for/while/case), here-documents.
   sh: `
 const fs = require('fs');
 const cp = require('child_process');
 const path = require('path');
 
+${SH_EXPAND}
+
 const argv = process.argv;
 let script = '';
-if (argv[2] === '-c') script = argv[3] || '';
-else if (argv[2]) script = fs.readFileSync(argv[2], 'utf8');
-
-// Quote-aware lexer: emits word tokens (quotes stripped) and operator tokens for
-// sequencing (; && ||), pipes (|) and redirects (< > >> 2> 2>> 2>&1 1> 1>> 1>&2).
-// fd-prefixed redirects (2>, 1>) are only recognized when the digit sits directly
-// before '>' with no space (\`echo 2>f\` redirects fd2; \`echo 2 >f\` passes "2").
-function lex(s) {
-  const toks = [];
-  let cur = '', q = null, has = false;
-  const flush = () => { if (has) { toks.push({ t: 'word', v: cur }); cur = ''; has = false; } };
-  const op = (v) => toks.push({ t: 'op', v: v });
-  for (let i = 0; i < s.length; i++) {
-    const c = s[i];
-    if (q) { if (c === q) q = null; else cur += c; continue; }
-    if (c === '"' || c === "'") { q = c; has = true; continue; }
-    if (/\\s/.test(c)) { flush(); continue; }
-    if (c === '>') {
-      const fd = (has && (cur === '1' || cur === '2')) ? cur : null;
-      if (fd) { cur = ''; has = false; }
-      if (fd === '2' && s[i + 1] === '&' && s[i + 2] === '1') { op('2>&1'); i += 2; continue; }
-      if (fd === '1' && s[i + 1] === '&' && s[i + 2] === '2') { op('1>&2'); i += 2; continue; }
-      if (!fd) flush();
-      if (s[i + 1] === '>') { op((fd || '') + '>>'); i += 1; continue; }
-      op((fd || '') + '>'); continue;
-    }
-    if (c === '<') { flush(); op('<'); continue; }
-    if (c === '|') { flush(); if (s[i + 1] === '|') { op('||'); i += 1; } else op('|'); continue; }
-    if (c === '&' && s[i + 1] === '&') { flush(); op('&&'); i += 1; continue; }
-    if (c === ';') { flush(); op(';'); continue; }
-    cur += c; has = true;
-  }
-  flush();
-  return toks;
+// \`sh -c script name a b\` sets $0 to name and $1.. to a b; \`sh file a b\` sets $0
+// to file. Bun.$ and npm both pass arguments this way.
+if (argv[2] === '-c') {
+  script = argv[3] || '';
+  if (argv.length > 4) { shParams.arg0 = argv[4]; shParams.positional = argv.slice(5); }
+} else if (argv[2]) {
+  script = fs.readFileSync(argv[2], 'utf8');
+  shParams.arg0 = argv[2];
+  shParams.positional = argv.slice(3);
 }
 
 // Parse a token stream into command-list elements. Each element is a pipeline
@@ -717,31 +700,17 @@ let currentKill = null;
 // empty in batch mode (\`sh -c\`).
 const commandHistory = [];
 
-// A POSIX assignment prefix: leading NAME=value tokens (NAME a shell identifier)
-// set env for the command that follows; with no command they mutate the shell's
-// own env, like a plain \`FOO=bar\`. Returns { assign, rest } where rest is the
-// command + args with the prefix stripped.
-const ASSIGN = /^[A-Za-z_][A-Za-z0-9_]*=/;
-function peelAssignments(tokens) {
-  let i = 0;
-  const assign = {};
-  while (i < tokens.length && ASSIGN.test(tokens[i])) {
-    const eq = tokens[i].indexOf('=');
-    assign[tokens[i].slice(0, eq)] = tokens[i].slice(eq + 1);
-    i++;
-  }
-  return { assign, rest: tokens.slice(i) };
-}
-
 // Merge an assignment overlay onto the shell env for a spawned child. When there
 // are no assignments we pass process.env by reference (unchanged behavior).
 function envWith(assign) {
   return Object.keys(assign).length ? Object.assign({}, process.env, assign) : process.env;
 }
 
-function runSimple(tokens) {
-  if (!tokens.length) return Promise.resolve(0);
-  const { assign, rest } = peelAssignments(tokens);
+// A stage arrives expanded (expandStage): leading NAME=value words are in
+// \`assign\`, the command and its arguments in \`argv\`.
+function runSimple(stage) {
+  const assign = stage.assign, rest = stage.argv;
+  if (!rest.length && !Object.keys(assign).length) return Promise.resolve(0);
   // Bare \`NAME=value ...\` with no command: set the shell's own env (POSIX).
   if (!rest.length) {
     for (const k in assign) process.env[k] = assign[k];
@@ -876,7 +845,7 @@ function inheritStdin(child) {
 function runPipeline(stages) {
   return new Promise((resolveAll) => {
     const specs = stages.map((s) => {
-      const sp = { argv: s.argv.slice(), stdinFile: null, outFile: null, outAppend: false, errFile: null, errAppend: false, errToOut: false };
+      const sp = { argv: s.argv.slice(), assign: s.assign, stdinFile: null, outFile: null, outAppend: false, errFile: null, errAppend: false, errToOut: false };
       for (const r of s.redirs) {
         if (r.type === '<') sp.stdinFile = r.file;
         else if (r.type === '>' || r.type === '1>') { sp.outFile = r.file; sp.outAppend = false; }
@@ -893,8 +862,7 @@ function runPipeline(stages) {
     // completes with status 0. A leading NAME=value prefix scopes env to the stage.
     const children = specs.map((sp, idx) => {
       if (!sp.argv.length) return null;
-      const { assign, rest } = peelAssignments(sp.argv);
-      if (!rest.length) return null;
+      const assign = sp.assign, rest = sp.argv;
       // SAY WHERE STDIN COMES FROM. Only the first stage of a pipeline reads the
       // terminal, and even it does not when a \`<\` redirect took fd 0. Every other
       // stage is fed by the stage before it. The child needs to know, because
@@ -978,9 +946,22 @@ async function runLine(line) {
     if (!el.stages.some((s) => s.argv.length || s.redirs.length)) continue;
     const skip = (el.op === '&&' && status !== 0) || (el.op === '||' && status === 0);
     if (skip) continue;
+    // Words are expanded now, not when the line was read: \`X=1; echo $X\` must
+    // see the X the previous command set, and $? the status it left.
+    let stages;
+    try {
+      stages = [];
+      for (const st of el.stages) stages.push(await expandStage(st));
+    } catch (e) {
+      process.stderr.write('sh: ' + ((e && e.message) || e) + '\\n');
+      shParams.status = status = 2;
+      if (script) process.exit(2);
+      return status;
+    }
     // Fast path: a single stage with no redirects runs inline (handles builtins).
-    if (el.stages.length === 1 && el.stages[0].redirs.length === 0) status = await runSimple(el.stages[0].argv);
-    else status = await runPipeline(el.stages);
+    if (stages.length === 1 && stages[0].redirs.length === 0) status = await runSimple(stages[0]);
+    else status = await runPipeline(stages);
+    shParams.status = status;
   }
   return status;
 }
@@ -989,7 +970,8 @@ async function runLine(line) {
 async function runBatch() {
   let status = 0;
   for (const raw of script.split('\\n')) {
-    const line = raw.replace(/#.*$/, '').trim();
+    // Comments are the lexer's job: a # only starts one at the start of a word.
+    const line = raw.trim();
     if (line) status = await runLine(line);
   }
   process.exit(status);
@@ -1126,7 +1108,7 @@ function runInteractive() {
     // wedges before it ever spawns a child.
     awaiting(false);
     while (queue.length) {
-      const l = queue.shift().replace(/#.*$/, '').trim();
+      const l = queue.shift().trim();
       if (l) { try { await runLine(l); } catch (e) { process.stderr.write(String((e && e.message) || e) + '\\n'); } }
     }
     busy = false;

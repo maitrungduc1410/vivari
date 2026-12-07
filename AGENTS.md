@@ -40,6 +40,7 @@ packages/
     kernel-fs.js   kernel-side sync fs helper.
     coreutils.js   echo/cat/ls/pwd/... + a small `sh`.
     programs/text-utils.js  grep/head/tail/wc/touch/cp/mv for /bin (String.raw sources; an unknown flag is refused).
+    programs/sh-expand.js   the word half of `sh`: lexer + POSIX expansion ($VAR, ${}, $(), globs, field splitting).
     net-relay.js   client for the OPTIONAL network relay (BootOptions.netRelay): Wisp v1 +
                    listen/accept extension over one WebSocket; wire format in its header.
                    Reference relay: scripts/net-relay.mjs (see ARCHITECTURE §8.4b).
@@ -1122,6 +1123,17 @@ The North Star is running the real npm/yarn/pnpm CLIs, not our from-scratch `pro
 - Verify browser-shape changes headlessly with `scripts/spike-npm-studio.mjs` (it drives the SAME shared loader + PATH shims), not just `spike-npm.mjs`.
 - **This applies to TEMPLATES too, not just runtime changes.** The Starlight template shipped with a green `spike-starlight.mjs` and still hung on first run in the browser, because the harness's `npmInstall()` runs `node <vfs npm>/bin/npm-cli.js install` while the studio resolves `npm` through the `/bin/npm.js` shim, under `baseProcEnv` (`HOME=/`, cache in `/home/user/.cache/npm`), inside the **interactive** shell that auto-runs `<install> && <dev>` via `VV_RUN`. A heavy template needs a `*-studio.mjs` gate in the shape a user actually triggers — see `scripts/spike-starlight-studio.mjs`, which also budgets registry-metadata volume rather than wall-clock, since the failure there was "far too slow and memory-heavy", which no timeout catches reliably on fast CI.
 
+### `sh` expands a word when its command runs, not when the line is read
+
+`sh` keeps each word raw, quotes and all, until the command it belongs to is about to run, then `expandStage` (`programs/sh-expand.js`) expands it. That order is POSIX and it is load-bearing: `X=1; echo $X` must see the X the previous command set, and `$?` the status it left. Before this, quotes were stripped by the lexer, so nothing downstream could tell `"$X"` from `$X` or `'*'` from `*`, and `$VAR`, `$(...)` and globs all reached programs literally. Four things to know before touching it:
+
+- **A `#` starts a comment only at the start of a word, and that is the lexer's job.** Batch mode and the REPL used to strip `#.*$` with a regex before lexing, which cut `echo "a # b"` and `echo a#b` in half. Do not put a regex back in front of `lex()`.
+- **Field splitting and globbing apply only to what is unquoted, and splitting only to expansion results.** Each character carries those two facts (`expandPieces`), which is the whole reason the lexer had to stop removing quotes. `""` and `"$EMPTY"` stay as an empty argument; an unquoted empty expansion disappears.
+- **An unmatched glob stays literal**, as in dash and bash. Many tools (`eslint`, `prettier`, `mocha`) take a quoted pattern and glob it themselves; an unquoted one is now expanded here first, exactly as a real shell would, so `**` means `*`.
+- **`sh-expand.js` is String.raw**, so it cannot contain a backtick or a dollar-brace; `BQ` stands in for the backtick. It is interpolated into `sh`'s template literal in `coreutils.js`.
+
+`scripts/spike-sh-diff.mjs` holds all of it against `dash` and `bash --posix`; the gaps that remain are in its `KNOWN_GAPS`.
+
 ### `/bin` has every program under its bare name, before its first use
 
 Spawns resolve `/bin/<name>.js`, but a program that searches PATH itself (`which`, and Node CLIs that check for a package manager before using it) stats `<dir>/<name>`. `/bin` used to hold only the `.js` files, and the lazy programs (npm, yarn, pnpm, corepack, tsc) appeared only on their first spawn, so Nuxt's CLI stopped at "`pnpm` was not found" in a VM where `pnpm add` works. Every coreutil now gets a `/bin/<name>` symlink to `<name>.js` (`linkBin`), and `registerLazyProgram` writes the same link plus a placeholder `<name>.js` when there is none. The loader overwrites the placeholder, so it only runs (printing "not found", exit 127) when the load failed. `ensureCommandLoaded` accepts `/bin/<name>` and `/bin/<name>.js` too, for a guest that spawns the path it found. Side effect: `ls /bin` lists each program twice; tab completion de-duplicates. Gate: `scripts/spike-path-programs.mjs`.
@@ -1860,7 +1872,7 @@ The repo ships **no built Wasm** (`pkg/`, `pkg-node/` are gitignored), so on a f
 - `node scripts/probe-realdev.mjs [vite|nest]` — the demo's exact flow headless: scaffolds the real project, `npm install`s, runs `npm run dev` / `npm run start:dev`, and asserts the colored banner/logs + a served response. **Needs network.** `probe-react.mjs` / `probe-nest.mjs` are the older API-gap probes.
 - `node scripts/probe-term.mjs` — interactive terminal: launches a live `sh`, feeds keystrokes via `kernel.sendStdin`, asserts echo + `cd`/`pwd`/backspace. No network. `spike-nest-watch.mjs` (net tier, CI) validates the Nest save→recompile→restart reload.
 - `node scripts/spike-debugger.mjs` — the breakpoint debugger's spike gate: instrumentation, breakpoint binding (incl. conditional), pause/step, scope + `evaluateOnCallFrame` (with TDZ), top-level `debugger;`, the real SAB channel, and an end-to-end `worker_threads` pause→evaluate→resume. **Run after any debugger change.** No network.
-- `node scripts/spike-sh-diff.mjs` (`--report` for the diffs): the VM's `sh` against `dash` and `bash --posix` over 83 script idioms. `KNOWN_GAPS` is the measured list of what it gets wrong; fixing one means deleting its entry, or the gate fails. **Run after touching `sh` in `coreutils.js`.**
+- `node scripts/spike-sh-diff.mjs` (`--report` for the diffs): the VM's `sh` against `dash` and `bash --posix` over 97 script idioms. `KNOWN_GAPS` is the measured list of what it gets wrong; fixing one means deleting its entry, or the gate fails. **Run after touching `sh` in `coreutils.js`.**
 - Browser smoke test: `npm run dev` (studio, Vite — opens on `http://localhost:5173` by default), pick a project + Run, then check the terminal (Vite/Nest colored output), edit a file in Monaco (⌘S to save → HMR/restart), and the preview iframe.
 - Headless studio check (no manual browser): the studio exposes `window.__ide` (the IdeController) in dev, so a CDP script can drive the whole flow — boot, assert `crossOriginIsolated` + kernel ready, `window.__ide.setSelectedDemo('react'|'nest')`
   + `window.__ide.runDemo()`, then poll the preview iframe's src + rendered content.
