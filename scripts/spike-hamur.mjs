@@ -19,6 +19,9 @@
 import { bootSpikeKernel, writeProject, defaultEnv, LIVE } from "./lib/spike-harness.mjs";
 import { loadShippedTemplates } from "./lib/shipped-templates.mjs";
 import { parse as parseJs } from "../packages/runtime/vendor/acorn.mjs";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 let failed = 0;
 const ok = (cond, msg, got) => {
@@ -41,6 +44,12 @@ const h = await bootSpikeKernel({ npm: true });
 const k = h.kernel;
 const dir = "/hamur";
 writeProject(k, dir, t.files);
+// The studio writes the generated lock into the project before the install runs
+// (vv-create-project), so the gate installs from it too. `hamur` is in COVERAGE,
+// so a missing lock is a provisioning failure, not a reason to fall back.
+const lockPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../packages/studio/public/vendor/locks/hamur.json");
+ok(fs.existsSync(lockPath), "the generated lock exists (npm run vendor:locks -- hamur)");
+if (fs.existsSync(lockPath)) k.writeFile(`${dir}/package-lock.json`, fs.readFileSync(lockPath, "utf8"));
 const env = { ...defaultEnv(dir), ...(t.manifest.env || {}) };
 const argv = (cmd) => cmd.split(/\s+/); // "bun run dev" -> ["bun", "run", "dev"]
 

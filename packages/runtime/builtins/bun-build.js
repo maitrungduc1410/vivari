@@ -8,7 +8,7 @@
 // THE OUTPUT IS NOT BYTE-IDENTICAL TO REAL BUN'S. Say it here, say it in the
 // docs, say it in the error messages.
 // ============================================================================
-// Bun's bundler is a Zig program with its own parser, scope hoister, tree shaker
+// Bun's bundler is native code with its own parser, scope hoister, tree shaker
 // and printer. This is a different bundler that produces a DIFFERENT FILE for the
 // same input — different module wrapping, different ordering, no tree shaking, no
 // renaming. What it promises is that the output RUNS and computes the same thing,

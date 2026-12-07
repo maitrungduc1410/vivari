@@ -593,7 +593,7 @@ const SPIKES = [
   // The install passes; the dev server is red until the Bun shim has HTML imports and
   // Bun.serve's dev bundler. The template stays experimental until this passes. No
   // `vendor`: Hamur is not in the lock COVERAGE.
-  { name: "hamur", file: "spike-hamur.mjs", net: true, needsWasm: true, timeout: 600000 },
+  { name: "hamur", file: "spike-hamur.mjs", net: true, needsWasm: true, vendor: VENDORS.locks, timeout: 600000 },
   // Python: the WSGI/ASGI bridge + the seven Python templates, driven against real
   // Pyodide. Kernel-free by necessity (bootPyodide can't be reached from Node —
   // see the header of the spike), so it proves Python semantics and protocol

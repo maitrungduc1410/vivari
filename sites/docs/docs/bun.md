@@ -7,7 +7,7 @@ title: Bun
 
 Vivari runs `bun` — `bun run app.ts`, `bun test`, `bun install`, `Bun.serve`, `Bun.file`, `Bun.password` and the rest — inside the browser tab.
 
-It is a **shim, and says so**. Real Bun is a native Zig/JavaScriptCore binary; nothing can execute one in a page. So Vivari reproduces Bun's API on top of its Node-compatible runtime, the same way npm, yarn and pnpm run here as the pure-JS CLIs they already are. `Bun.version` reports the version of Bun whose behaviour the shim targets, and `Bun.revision` ends in `-vivari` so a program can tell.
+It is a **shim, and says so**. Real Bun is a native binary (Rust around JavaScriptCore); nothing can execute one in a page. So Vivari reproduces Bun's API on top of its Node-compatible runtime, the same way npm, yarn and pnpm run here as the pure-JS CLIs they already are. `Bun.version` reports the version of Bun whose behaviour the shim targets, and `Bun.revision` ends in `-vivari` so a program can tell.
 
 That decision has a consequence worth stating up front, because it is the whole subject of this page: **about twenty of Bun's APIs cannot work in a browser at all**, and code written against Bun is meant to run under real Bun later. An API that quietly did something *approximate* here would pass in the sandbox and fail in production, which is the worst outcome available. So each of them throws, and the error names the API, the capability the browser does not have, and what to use instead.
 
@@ -27,7 +27,7 @@ That decision has a consequence worth stating up front, because it is the whole 
 | `Bun.dns.lookup` | A DNS-over-HTTPS endpoint via `fetch()` | A page has no resolver. The browser resolves names inside `fetch()` and never hands the address back — a platform privacy boundary, not a missing shim. `Bun.dns.prefetch` and `getCacheStats` do **not** throw: see below |
 | `bun build --compile` | `bun build <entry> --outfile=<file>` | It emits a standalone native executable with the Bun runtime embedded |
 
-A few things are **not implemented rather than impossible**, and the error says so in different words, because "stop and redesign" and "send a patch" are not the same advice: `Bun.spawn({ terminal: true })` (a pty could be emulated in JavaScript; the kernel gives a child plain pipes today), `Bun.SQL`'s SQLite adapter (use the `bun:sqlite` module), `Bun.build`'s `minify` option and `splitting` across several entry points (see [Bundling](#bundling-with-bunbuild) below), hot module replacement for HTML routes, and Bun macros, which need no capability the sandbox lacks.
+A few things are **not implemented rather than impossible**, and the error says so in different words, because "stop and redesign" and "send a patch" are not the same advice: `Bun.spawn({ terminal: true })` (a pty could be emulated in JavaScript; the kernel gives a child plain pipes today), `Bun.SQL`'s SQLite adapter (use the `bun:sqlite` module), `Bun.build`'s `minify` option and `splitting` across several entry points (see [Bundling](#bundling-with-bunbuild) below), hot module replacement for HTML routes (an edit live-reloads the page instead, so module state is lost and `import.meta.hot` is undefined), and Bun macros, which need no capability the sandbox lacks.
 
 **Zstandard** is in that second group. `Bun.zstdCompressSync` and its three siblings throw, and so does `node:zlib`'s `zstd*` family: every Rust zstd compressor is a binding to the C library, which does not build for the Wasm target Vivari's codec compiles to. Nothing about the format is browser-hostile — closing this means putting a pure-Rust engine in the crate. Brotli used to be listed here and no longer is: `node:zlib`'s `brotli*` functions compress and decompress for real, interoperably with libbrotli. `gzipSync` / `gunzipSync` / `deflateSync` / `inflateSync` are real and unaffected, on both the `Bun` global and `node:zlib`.
 
@@ -542,7 +542,7 @@ Outputs are Bun's `BuildArtifact`: Blob-like, with `path`, `kind`, `loader`, `ha
 
 :::warning The output bytes are not identical to real Bun's
 
-This is a different bundler, not a port of Bun's. Bun's is a Zig program with its own parser, scope hoister, tree shaker and printer; Vivari's emits a registry of CommonJS-shaped module factories behind a small prelude. For the same input you get a **different file** — different wrapping, different ordering, no tree shaking, no renaming, and a larger bundle.
+This is a different bundler, not a port of Bun's. Bun's is native code with its own parser, scope hoister, tree shaker and printer; Vivari's emits a registry of CommonJS-shaped module factories behind a small prelude. For the same input you get a **different file** — different wrapping, different ordering, no tree shaking, no renaming, and a larger bundle.
 
 What is promised is that the bundle **runs and computes the same thing**. Please do not file a bug about the bytes; please do file one about behaviour.
 :::

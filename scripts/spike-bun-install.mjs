@@ -1,6 +1,6 @@
 // Bun install spike (NETWORK) — proves `bun install` / `bun add` by DELEGATING to
 // the real vendored npm CLI inside the VM, then synthesizing a text bun.lock. This
-// is the deliberate architectural choice for Bun support: Bun's native Zig
+// is the deliberate architectural choice for Bun support: Bun's native
 // installer can't run in the browser, but npm's resolver already does — so the Bun
 // CLI shim maps its install verbs onto npm and records a Bun-shaped lockfile.
 //

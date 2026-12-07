@@ -92,7 +92,7 @@ import {
   PluginHost,
 } from "../packages/runtime/builtins/bun-build.js";
 // The HTML-import half Bun.serve uses for an HTMLBundle route. See bun-html.js.
-import { HTMLBundle, isHtmlBundle, scanHtml, rewriteHtml, readServeStatic, createHtmlPages } from "../packages/runtime/builtins/bun-html.js";
+import { HTMLBundle, isHtmlBundle, scanHtml, rewriteHtml, readServeStatic, createHtmlPages, LIVE_RELOAD_CLIENT, textFrame, HMR_PATH } from "../packages/runtime/builtins/bun-html.js";
 // The Bun.spawn({ ipc }) channel's pure halves: the framing and the two
 // serialization modes. See the framing block at the bottom of this file for why
 // they are pinned here rather than only in the kernel spike.
@@ -4692,16 +4692,49 @@ console.log("== Bun.build for a dev server: source maps, CSS, metafile, cycles, 
     const jsBody = js ? await pages.asset(js[1]).text() : "";
     ok(/from-plugin/.test(jsBody) && /development/.test(jsBody) && /"F"/.test(jsBody) && !/import\.meta\.hot/.test(jsBody), "the script was bundled with the bunfig plugin and define, NODE_ENV inlined and import.meta.hot replaced");
     ok(css && /h1 \{ color: blue \}/.test(await pages.asset(css[1]).text()), "…and the stylesheet is served from its asset URL");
-    ok(pageWarn.includes("html-hmr"), "…and HMR, which is not implemented, is said out loud");
-    // An edit is picked up on the next request, and the old file stops being served.
+    ok(pageWarn.includes("html-hmr"), "…and that HMR is live reload, without module state or import.meta.hot, is said out loud");
+    ok(jsBody.startsWith(LIVE_RELOAD_CLIENT) && !LIVE_RELOAD_CLIENT.includes("\n"), "the dev client bundle starts with the live-reload client, on its first line so source-map lines hold");
+
+    // The client itself: it opens one socket on the page's own host, and reloads
+    // only on a reload message.
+    {
+      const vm = nodeRequire("node:vm");
+      const sockets = [];
+      let reloads = 0;
+      class FakeWS { constructor(url) { this.url = url; sockets.push(this); } }
+      const ctx = { WebSocket: FakeWS, location: { protocol: "https:", host: "ide.test", reload: () => reloads++ }, JSON };
+      ctx.globalThis = ctx;
+      vm.runInNewContext(LIVE_RELOAD_CLIENT + LIVE_RELOAD_CLIENT, ctx);
+      ok(sockets.length === 1 && sockets[0].url === "wss://ide.test" + HMR_PATH, "the client opens one socket, wss on https, at the page host's " + HMR_PATH);
+      sockets[0].onmessage({ data: "not json" });
+      sockets[0].onmessage({ data: JSON.stringify({ type: "other" }) });
+      ok(reloads === 0, "…ignores anything that is not a reload message");
+      sockets[0].onmessage({ data: JSON.stringify({ type: "reload" }) });
+      ok(reloads === 1, "…and reloads the page on {type:'reload'}");
+    }
+    const frame = textFrame('{"type":"reload"}');
+    ok(frame[0] === 0x81 && frame[1] === 17 && Buffer.from(frame.subarray(2)).toString() === '{"type":"reload"}', "a reload message is one unmasked, final text frame");
+
+    // A connected page hears about an edit to any file it was built from.
+    const fakeSocket = Object.assign(new (nodeRequire("node:events"))(), { got: [], write(b) { this.got.push(Buffer.from(b)); }, destroy() { this.destroyed = true; } });
+    pages.addClient(fakeSocket);
     await new Promise((r) => setTimeout(r, 20));
     w("web/main.ts", 'document.title = "edited";');
+    for (let i = 0; i < 100 && fakeSocket.got.length === 0; i++) await new Promise((r) => setTimeout(r, 10));
+    ok(fakeSocket.got.length === 1 && Buffer.from(fakeSocket.got[0]).subarray(2).toString() === '{"type":"reload"}', "editing an imported file sends one reload frame to the open page");
+    fakeSocket.emit("data", Buffer.from([0x88, 0x80, 0, 0, 0, 0]));
+    w("web/page.css", "h1 { color: red }\n");
+    await new Promise((r) => setTimeout(r, 200));
+    ok(fakeSocket.got.length === 1, "…and a page that sent a close frame hears nothing more");
     const html2 = await (await pages.serve(bundle, { development: true, hmr: true })).text();
     const js2 = /src="(\/_bun\/client\/main-[0-9a-f]{16}\.js)"/.exec(html2);
     ok(js2 && js && js2[1] !== js[1] && /edited/.test(await pages.asset(js2[1]).text()), "editing an imported file rebuilds the page under a new URL");
     ok(js && pages.asset(js[1]) === null, "…and the previous bundle is dropped rather than kept for the whole session");
     const prod = await (await pages.serve(new HTMLBundle(pathMod.join(dir, "web/index.html")), { development: false, hmr: false })).text();
     ok(/src="\/chunk-[0-9a-f]{8}\.js"/.test(prod) && /href="\/chunk-[0-9a-f]{8}\.css"/.test(prod), "production: Bun's /chunk-<hash> URLs");
+    const prodJs = /src="(\/chunk-[0-9a-f]{8}\.js)"/.exec(prod);
+    ok(prodJs && !(await pages.asset(prodJs[1]).text()).includes(HMR_PATH), "…with no live-reload client in the production bundle");
+    pages.close();
 
     // The scanner's edges, which decide what Bun bundles and what it leaves alone.
     const scanned = scanHtml('<script src="/a.js"></script><script type="module">inline()</script><script type="module" src="//x/y.js"></script><script type=module src=/b.ts></script><link rel="preload stylesheet" href="c.css"><link rel="icon" href="i.png">');

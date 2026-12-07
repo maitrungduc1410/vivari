@@ -16,17 +16,46 @@
 //
 // both moved into <head>, with the original tags removed.
 //
-// What this does NOT do, and says so once per process: hot module replacement.
-// Bun's dev server pushes updated modules over a WebSocket at /_bun/hmr and
-// `import.meta.hot` is live in the page. Here a page is rebuilt when one of its
-// inputs changes and the browser has to reload to see it; `import.meta.hot` is
-// `undefined`, which is what Bun's own production bundle gives code that guards it.
+// Live reload, not module replacement. Bun's dev server pushes updated modules
+// over a WebSocket at /_bun/hmr and `import.meta.hot` is live in the page. Here
+// the same socket carries one message: when a file a page was built from
+// changes, every connected page reloads, and the reload rebuilds the page.
+// `import.meta.hot` stays `undefined`, which is what Bun's own production bundle
+// gives code that guards it, so state in the page is lost on each edit. That gap
+// is said once per process. The client half is LIVE_RELOAD_CLIENT, prepended to
+// each dev client bundle rather than injected as its own tag, because Hamur
+// copies the page's tags into its own shell and an extra inline script would
+// not come along.
 //
 // The bundling itself is Bun.build (./bun-build.js), so the output is that
 // bundler's: it runs and computes the same thing, and it is not byte-identical to
 // Bun's.
 
 import { contentHash } from "./bun-build.js";
+
+export const HMR_PATH = "/_bun/hmr";
+
+// Prepended to every development client bundle, on the bundle's first line so
+// the inline source map's line numbers stay right. Guarded so a page with two
+// client scripts opens one socket. The URL is root-relative on purpose: under
+// the preview a prefix-less WebSocket URL is tunnelled to the page's own port.
+export const LIVE_RELOAD_CLIENT =
+  "(()=>{if(typeof WebSocket!=='function'||typeof location==='undefined'||globalThis.__vvBunLiveReload)return;" +
+  "globalThis.__vvBunLiveReload=1;" +
+  "const ws=new WebSocket((location.protocol==='https:'?'wss:':'ws:')+'//'+location.host+'" + HMR_PATH + "');" +
+  "ws.onmessage=(e)=>{try{if(JSON.parse(e.data).type==='reload')location.reload();}catch{}};})();";
+
+// One unmasked server text frame (RFC 6455 §5.2). Live-reload messages are a
+// few bytes, so the 16-bit length form is the largest this needs.
+export function textFrame(text) {
+  const payload = new TextEncoder().encode(text);
+  if (payload.length > 0xffff) throw new RangeError("live-reload frame too large");
+  const head = payload.length < 126 ? [0x81, payload.length] : [0x81, 126, payload.length >> 8, payload.length & 0xff];
+  const out = new Uint8Array(head.length + payload.length);
+  out.set(head, 0);
+  out.set(payload, head.length);
+  return out;
+}
 
 const BRAND = Symbol.for("vivari.bun.HTMLBundle");
 
@@ -145,6 +174,40 @@ export function createHtmlPages({ build, fs, path, cwd, bunfig, loadPlugin, warn
   const assets = new Map(); // pathname -> { body, type }
   const pages = new Map(); // mode + index -> { html, inputs: Map<file, mtimeMs>, urls }
   let staticConfig = null;
+  // Live reload: the sockets of pages that are open, and one watcher per input
+  // file of a page built in hmr mode. Watchers are unref'd: the server is what
+  // keeps the process alive, and stop() closes both.
+  const clients = new Set();
+  const watchers = new Map(); // file -> FSWatcher
+  let reloadTimer = null;
+  const broadcastReload = () => {
+    reloadTimer = null;
+    const frame = textFrame(JSON.stringify({ type: "reload" }));
+    for (const socket of clients) {
+      try { socket.write(frame); } catch {}
+    }
+  };
+  // An editor's save is often several events (truncate, write, rename); one
+  // reload for the burst.
+  const scheduleReload = () => {
+    if (reloadTimer) clearTimeout(reloadTimer);
+    reloadTimer = setTimeout(broadcastReload, 30);
+    if (reloadTimer && typeof reloadTimer.unref === "function") reloadTimer.unref();
+  };
+  const watchInputs = (inputs) => {
+    if (typeof fs.watch !== "function") return;
+    for (const file of inputs.keys()) {
+      if (watchers.has(file)) continue;
+      try {
+        const w = fs.watch(file, scheduleReload);
+        if (typeof w.unref === "function") w.unref();
+        w.on("error", () => { try { w.close(); } catch {} watchers.delete(file); });
+        watchers.set(file, w);
+      } catch {
+        // A file that is gone by now is reported by the rebuild, not here.
+      }
+    }
+  };
 
   function serveStatic() {
     if (staticConfig) return staticConfig;
@@ -219,7 +282,7 @@ export function createHtmlPages({ build, fs, path, cwd, bunfig, loadPlugin, warn
       }
       const js = result.outputs.find((o) => o.kind === "entry-point");
       const css = result.outputs.find((o) => o.kind === "asset" && o.loader === "css");
-      const code = await js.text();
+      const code = (development && hmr ? LIVE_RELOAD_CLIENT : "") + (await js.text());
       if (css) cssTexts.push(await css.text());
       const base = path.basename(entry).replace(/\.[^.]+$/, "");
       const url = development && hmr ? `/_bun/client/${base}-${js.hash}.js` : `/chunk-${js.hash.slice(0, 8)}.js`;
@@ -249,8 +312,8 @@ export function createHtmlPages({ build, fs, path, cwd, bunfig, loadPlugin, warn
       if (development && hmr) {
         warn(
           "html-hmr",
-          "Bun.serve: hot module replacement is not implemented in the Vivari shim. HTML routes are rebuilt when a " +
-            "file they import changes, and the page has to reload to pick that up; import.meta.hot is undefined.",
+          "Bun.serve: hot module replacement is live reload in the Vivari shim. When a file an HTML route imports " +
+            "changes, the open page reloads and is rebuilt; module state is not kept and import.meta.hot is undefined.",
         );
       }
       const index = bundle.index;
@@ -265,8 +328,30 @@ export function createHtmlPages({ build, fs, path, cwd, bunfig, loadPlugin, warn
         if (page) for (const url of page.urls) if (!next.urls.includes(url)) assets.delete(url);
         page = next;
         pages.set(key, page);
+        if (development && hmr) watchInputs(page.inputs);
       }
       return new Response(page.html, { headers: { "content-type": "text/html;charset=utf-8" } });
+    },
+    // A page's socket on HMR_PATH, after the handshake. Inbound frames are only
+    // ever a close (the page never sends anything else), answered by ending.
+    addClient(socket) {
+      clients.add(socket);
+      const drop = () => clients.delete(socket);
+      socket.on("data", (d) => {
+        if (d && d.length && (d[0] & 0x0f) === 0x8) {
+          try { socket.end(Uint8Array.of(0x88, 0)); } catch {}
+          drop();
+        }
+      });
+      socket.on("close", drop);
+      socket.on("error", () => { drop(); try { socket.destroy(); } catch {} });
+    },
+    close() {
+      if (reloadTimer) clearTimeout(reloadTimer);
+      for (const w of watchers.values()) { try { w.close(); } catch {} }
+      watchers.clear();
+      for (const socket of clients) { try { socket.destroy(); } catch {} }
+      clients.clear();
     },
     asset(pathname) {
       const hit = assets.get(pathname);

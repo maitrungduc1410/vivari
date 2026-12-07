@@ -139,8 +139,10 @@ packages/
                    bundling the page's local module scripts and stylesheets
                    through bun-build.js with the bunfig [serve.static] plugins and
                    define, serving them at Bun's /_bun/client and /_bun/asset URLs
-                   (/chunk-<hash> in production). Rebuilt when an input changes;
-                   HMR is not implemented and says so once.
+                   (/chunk-<hash> in production). Rebuilt when an input changes.
+                   With development.hmr an edit live-reloads the page over a
+                   WebSocket at /_bun/hmr (a snippet on line 1 of the client
+                   bundle); module state is not kept, import.meta.hot is undefined.
       bun-transpiler.js  Bun.Transpiler: transformSync/transform plus the scan
                    family. scan()/scanImports() reuse the vendored es-module-lexer
                    and scanRequireCalls() from bun-build.js rather than parsing

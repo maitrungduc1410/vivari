@@ -39,7 +39,7 @@ const RUNS = [
   },
   {
     title: "Bun, without the Bun binary",
-    body: "A native Zig binary cannot run in a page, so Bun's API is reimplemented, and gated against recordings from the real one, all 88 test matchers included.",
+    body: "A native binary cannot run in a page, so Bun's API is reimplemented, and gated against recordings from the real one, all 88 test matchers included.",
     href: `${site.docsUrl}bun`,
     hrefLabel: "what the shim covers",
   },

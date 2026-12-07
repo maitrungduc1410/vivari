@@ -2,7 +2,7 @@
 // top of Vivari's Node-compatible runtime (fs/http/child_process/crypto/zlib).
 //
 // Bun cannot be run "for real" in the browser the way npm/yarn/pnpm are (those are
-// pure-JS CLIs Vivari vendors and executes; Bun is a native Zig/JavaScriptCore
+// pure-JS CLIs Vivari vendors and executes; Bun is a native Rust/JavaScriptCore
 // binary). So Bun support is necessarily a SHIM: we reproduce the commonly used
 // slice of Bun's documented API surface. This is the same "API-compatible drop-in"
 // philosophy the toolchain aliases use, applied to a runtime instead of a package.
@@ -284,7 +284,7 @@ import { createBunUnsupported, createBunFfi, assertNoPty, shimMessage, sandboxMe
 // why the bundler is ours rather than esbuild-wasm, and for the standing caveat
 // that the output bytes are NOT identical to real Bun's.
 import { createBunBuild } from "./bun-build.js";
-import { isHtmlBundle, createHtmlPages, readServeStatic } from "./bun-html.js";
+import { isHtmlBundle, createHtmlPages, readServeStatic, HMR_PATH } from "./bun-html.js";
 // Bun.Transpiler. scan()/scanImports() moved out with it when they stopped
 // throwing: they are backed by the module lexer and the require scanner the
 // bundler above already owns, and the two methods report DIFFERENT sets (see
@@ -614,6 +614,7 @@ export function createBunRuntime({ process, Buffer, require, makeCwdRequire, res
           // Some runtimes forbid a body on a GET Request even when undefined; retry bare.
           request = new Request(urlStr, { method, headers: req.headers });
         }
+        requestSockets.set(request, req.socket);
         dispatch(request, method)
           .then(async (response) => {
             if (!response) { res.statusCode = 404; res.end("Not Found"); return; }
@@ -633,6 +634,8 @@ export function createBunRuntime({ process, Buffer, require, makeCwdRequire, res
     // via `server.upgrade(req)`, so we run the fetch handler here and complete the
     // 101 handshake + framing if it opted in.
     const upgradeCtx = new Map(); // request -> { req, socket, head, done }
+    // request -> the socket it arrived on, so requestIP() can read the peer.
+    const requestSockets = new WeakMap();
 
     // Bun's documented default cap on an inbound message. Enforced with close
     // code 1009 rather than by growing the buffer until the VM runs out of heap.
@@ -643,9 +646,7 @@ export function createBunRuntime({ process, Buffer, require, makeCwdRequire, res
         this._socket = socket;
         this.data = data;
         this.readyState = 1; // OPEN
-        // The genuine peer address of the loopback socket. Unlike requestIP()
-        // this is not fabricated — an in-VM client really did connect from
-        // 127.0.0.1 — so it is reported as-is.
+        // The peer address of the socket, the same source requestIP() reads.
         this.remoteAddress = (socket && socket.remoteAddress) || "127.0.0.1";
         this.binaryType = "arraybuffer";
         this._subs = new Set();
@@ -925,6 +926,7 @@ export function createBunRuntime({ process, Buffer, require, makeCwdRequire, res
       url: safeUrl("http://localhost:" + port + "/"),
       stop() {
         for (const ws of Array.from(allSockets)) { try { ws.close(1001); } catch {} }
+        if (htmlPages) htmlPages.close();
         try { server.close(); } catch {}
       },
       reload(next) {
@@ -950,21 +952,50 @@ export function createBunRuntime({ process, Buffer, require, makeCwdRequire, res
       publishText(topic, message, _compress) { return topicPublish(topic, String(message), null, 0x1); },
       publishBinary(topic, message, _compress) { return topicPublish(topic, message, null, 0x2); },
       subscriberCount(topic) { const s = topics.get(topic); return s ? s.size : 0; },
-      // Bun's own types make this `SocketAddress | null`, and null is the honest
-      // answer here. It used to return a hard-coded 127.0.0.1 for every caller,
-      // which is not a harmless placeholder: a rate limiter or an audit log keyed
-      // on requestIP() silently treats every visitor on Earth as one client, and
-      // it does so while looking like it works. Real peer addresses do not
-      // survive the Service-Worker preview hop — the kernel forwards a request
-      // object, not a socket — so there is nothing true to report.
-      requestIP() { return null; },
+      // The peer of the socket the request arrived on, in Bun's shape. It is
+      // read from the socket, never assumed: a client in another VM process is
+      // 127.0.0.1 because it really dialled loopback, a connection forwarded by
+      // the network relay carries the relay's real peer, and a preview request
+      // is 127.0.0.1 because the runtime replays it over loopback from the same
+      // tab the browser is in, which is what a browser on localhost reports
+      // under real Bun. A Request this server did not receive gets null, as in
+      // Bun.
+      requestIP(request) {
+        const socket = request && (requestSockets.get(request) || (upgradeCtx.get(request) || {}).socket);
+        const address = socket && socket.remoteAddress;
+        if (!address) return null;
+        return { address, family: address.includes(":") ? "IPv6" : "IPv4", port: socket.remotePort | 0 };
+      },
       get pendingRequests() { return 0; },
       pendingWebSockets: 0,
     };
     if (config.id !== undefined) inst.id = config.id;
 
+    // The live-reload socket of an HTML route's page (see ./bun-html.js). Taken
+    // before the app's own upgrade handling, as Bun's dev server owns this path.
+    const liveReloadUpgrade = (req, socket) => {
+      if (!(htmlMode.development && htmlMode.hmr) || !routes) return false;
+      if (String(req.url || "").split("?")[0] !== HMR_PATH) return false;
+      const refusal = validateUpgradeRequest(req.headers);
+      if (refusal) {
+        try { socket.write("HTTP/1.1 " + refusal.status + " " + refusal.statusText + "\r\nConnection: close\r\n\r\n" + refusal.reason); } catch {}
+        try { socket.destroy(); } catch {}
+        return true;
+      }
+      const key = String(req.headers["sec-websocket-key"]).trim();
+      const accept = lazy("crypto").createHash("sha1").update(key + WS_GUID).digest("base64");
+      try { socket.write(buildHandshakeResponse(accept, null, [])); } catch { return true; }
+      pagesFor().addClient(socket);
+      return true;
+    };
+    if (!(wsHandlers || fetchHandler) && routes && htmlMode.development && htmlMode.hmr) {
+      server.on("upgrade", (req, socket) => {
+        if (!liveReloadUpgrade(req, socket)) { try { socket.destroy(); } catch {} }
+      });
+    }
     if (wsHandlers || fetchHandler) {
       server.on("upgrade", (req, socket, head) => {
+        if (liveReloadUpgrade(req, socket)) return;
         const host = req.headers.host || hostname + ":" + port;
         const urlStr = "http://" + host + (req.url || "/");
         let request;

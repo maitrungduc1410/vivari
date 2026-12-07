@@ -95,13 +95,11 @@ export const REGISTRY = "https://registry.npmjs.org";
 // writes the lock in for exactly that reason, and `spike-install-latency.mjs`
 // refuses an id here that has no such gate.
 //
-// 63 templates are eligible; 60 are here. The three missing ones are `slidev`,
+// 64 templates are eligible; 61 are here. The three missing ones are `slidev`,
 // `vitepress` and `vitest`, and none of them is refused over its lock: the first
 // two cannot be BOOTED in this VM at all — measured with and without a lock,
 // identically — and `vitest` has no port to bind, so the gate below cannot
 // produce the evidence this list requires. See NOT_BOOTABLE.
-// `hamur` is eligible too and is in neither list: it installs in the VM, but its
-// dev server cannot start yet, so neither claim has evidence to rest on.
 //
 // The gate for every id below is scripts/spike-template-locks.mjs, which
 // installs each one in the VM from this exact generated file — with the
@@ -181,6 +179,9 @@ export const COVERAGE = [
   // installed from this lock it boots (esbuild, rollup and lightningcss aliased),
   // and spike-nuxt.mjs gates its render and HMR.
   "nuxt",
+  // Bun's full-stack dev server underneath; `bun install` delegates to npm, which
+  // reads this lock. Joined once spike-hamur.mjs could boot and render it.
+  "hamur",
   "react-router",
   // The heavy fullstack templates the original report named. Both were refused
   // until the generator started aliasing esbuild, whose install script exits 1

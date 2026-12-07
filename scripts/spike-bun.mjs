@@ -787,6 +787,7 @@ console.log("\n== bun run serve-options.ts (static, maxRequestBodySize, requestI
     "  fetch(req: Request, server: any): Response {",
     "    const url = new URL(req.url);",
     "    if (url.pathname === '/ip') return new Response(JSON.stringify(server.requestIP(req)));",
+    "    if (url.pathname === '/ip-foreign') return new Response(JSON.stringify(server.requestIP(new Request('http://x/'))));",
     "    if (url.pathname === '/id') return new Response(String(server.id));",
     "    if (url.pathname === '/proto') return new Response(String(server.url));",
     "    if (url.pathname === '/echo') return new Response('echoed');",
@@ -804,7 +805,14 @@ console.log("\n== bun run serve-options.ts (static, maxRequestBodySize, requestI
   ok(!/ROUTE-SHOULD-NOT-WIN/.test(health.body), "…and takes precedence over a `routes` entry on the same path, as Bun does");
 
   const ip = await httpGet(kernel, PORT, "/ip");
-  ok(ip.body.trim() === "null", "requestIP() returns null, not a fabricated 127.0.0.1 (a rate limiter can now tell)");
+  let ipv = null;
+  try { ipv = JSON.parse(ip.body); } catch {}
+  // Read off the socket, in real Bun's shape: the preview request is replayed over
+  // loopback, so its peer is 127.0.0.1 on the replaying socket's own port.
+  ok(ipv && ipv.address === "127.0.0.1" && ipv.family === "IPv4", "requestIP() reports the socket's peer address and family: " + ip.body.trim());
+  ok(ipv && Number.isInteger(ipv.port) && ipv.port > 0 && ipv.port !== PORT, "…and the peer's own port, not the server's");
+  const foreign = await httpGet(kernel, PORT, "/ip-foreign");
+  ok(foreign.body.trim() === "null", "requestIP() of a Request the server did not receive is null, as in Bun");
 
   const id = await httpGet(kernel, PORT, "/id");
   ok(id.body.trim() === "options-demo", "the `id` option is exposed as server.id");
@@ -1333,6 +1341,7 @@ console.log("\n== bun run html-serve.ts (HTML import + Bun.serve route) ==");
   write("web/main.ts", 'const n: number = 40 + 2; document.title = "built-" + n;');
   write("html-serve.ts", [
     "import page from './web/index.html';",
+    "import fs from 'fs';",
     "(async () => {",
     "  const out: string[] = [];",
     "  out.push('kind:' + Object.prototype.toString.call(page));",
@@ -1346,7 +1355,22 @@ console.log("\n== bun run html-serve.ts (HTML import + Bun.serve route) ==");
     "    const js = await res.text();",
     "    out.push('js-type:' + res.headers.get('content-type'));",
     "    out.push('js-built:' + (js.includes('built-') && !js.includes(': number')));",
+    "    out.push('live-client:' + js.includes('/_bun/hmr'));",
     "  }",
+    // Live reload: a page's socket on /_bun/hmr hears about an edit to a file the
+    // page was built from. A second edit after the first reload message would be
+    // the same path again, so one is enough.
+    "  const msg = await new Promise<string>((resolve) => {",
+    "    const ws = new WebSocket('ws://localhost:39181/_bun/hmr');",
+    "    const t = setTimeout(() => resolve('timeout'), 5000);",
+    "    ws.onopen = () => { fs.writeFileSync('web/main.ts', 'document.title = \\'edited\\';'); };",
+    "    ws.onmessage = (e: any) => { clearTimeout(t); ws.close(); resolve(String(e.data)); };",
+    "    ws.onerror = () => { clearTimeout(t); resolve('error'); };",
+    "  });",
+    "  out.push('hmr-msg:' + msg);",
+    "  const after = await (await fetch('http://localhost:39181/')).text();",
+    "  const src2 = /src=\"(\\/_bun\\/client\\/[^\"]+\\.js)\"/.exec(after);",
+    "  if (src2) out.push('rebuilt:' + (await (await fetch('http://localhost:39181' + src2[1])).text()).includes('edited'));",
     "  server.stop(true);",
     "  console.log('HTMLRESULT:' + JSON.stringify(out));",
     "  process.exit(0);",
@@ -1362,6 +1386,9 @@ console.log("\n== bun run html-serve.ts (HTML import + Bun.serve route) ==");
   ok(got.includes("kind:[object HTMLBundle]"), "importing an .html file under bun gives an HTMLBundle");
   ok(got.includes("h1:true") && got.includes("src:true"), "Bun.serve routes it: the page is served with its module script rewritten to a /_bun/client URL");
   ok(got.some((s) => /^js-type:.*javascript/.test(s)) && got.includes("js-built:true"), "…and that URL serves the bundled, type-stripped script");
+  ok(got.includes("live-client:true"), "the dev client bundle carries the live-reload client, which connects to /_bun/hmr");
+  ok(got.includes('hmr-msg:{"type":"reload"}'), "editing a file the page imports sends {type:'reload'} on /_bun/hmr");
+  ok(got.includes("rebuilt:true"), "…and the next request for the page serves the edited script");
 }
 
 // 12e) Bun.spawn({ ipc }) — a real channel between two real processes.
