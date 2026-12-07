@@ -2,6 +2,22 @@
 
 From 1.1.0 on, entries are generated from [changesets](https://github.com/changesets/changesets). `@vivari/core` and `@vivari/react` are released together under the same version.
 
+## 1.11.0
+
+### Minor Changes
+
+- [`546cc82`](https://github.com/maitrungduc1410/vivari/commit/546cc82f387276bb0d3e5fa8f38d0b006b852207) Thanks [@maitrungduc1410](https://github.com/maitrungduc1410)! - Bun HTML routes get real hot module replacement. With `development.hmr`, `import.meta.hot` works as in Bun (`accept`, `data`, `dispose`, the `bun:` events): an edit is rebuilt and the changed modules are swapped into the open page, stylesheets swap in place, and the page reloads only when nothing accepts the update. React Fast Refresh is not implemented. A page whose update cannot be applied (for example an update chunk that fails to load) reloads instead of silently keeping the old code, and a page served under the preview's `/preview/<port>/` path fetches its update chunks under that prefix even when its script is named root-absolute. The HMR socket is no longer closed by the server's HTTP `idleTimeout`, so later edits still reach the page, and update chunks are served with or without the preview prefix.
+
+### Patch Changes
+
+- [`546cc82`](https://github.com/maitrungduc1410/vivari/commit/546cc82f387276bb0d3e5fa8f38d0b006b852207) Thanks [@maitrungduc1410](https://github.com/maitrungduc1410)! - `Bun.spawn` and `Bun.spawnSync` with a program that does not exist throw the error real Bun throws, with its `code`, `errno`, `path` and (for a path) `syscall`. A bare name is looked up on the child's `env.PATH` and a relative path against its `cwd`, so a program that would run is no longer refused.
+
+- [`546cc82`](https://github.com/maitrungduc1410/vivari/commit/546cc82f387276bb0d3e5fa8f38d0b006b852207) Thanks [@maitrungduc1410](https://github.com/maitrungduc1410)! - The dependency cache's index (`vv-depcache/`) is shared by every tab on an origin, and two tabs installing at once could erase each other's entries, so a cached `node_modules` was reinstalled from scratch. Each change now re-reads the index and writes it back under a Web Lock, and a lookup sees a snapshot another tab saved without a reload.
+
+- [`546cc82`](https://github.com/maitrungduc1410/vivari/commit/546cc82f387276bb0d3e5fa8f38d0b006b852207) Thanks [@maitrungduc1410](https://github.com/maitrungduc1410)! - Ctrl-C at an idle Python `>>>` now raises `KeyboardInterrupt` and shows a fresh prompt instead of ending the interpreter, and it interrupts `input()` too. A caught signal ends a blocking stdin read with `EINTR`, as `read(2)` does.
+
+- [`546cc82`](https://github.com/maitrungduc1410/vivari/commit/546cc82f387276bb0d3e5fa8f38d0b006b852207) Thanks [@maitrungduc1410](https://github.com/maitrungduc1410)! - `timeout.refresh()` no longer brings back a timer that `clearTimeout()` cleared, matching Node. A socket's `setTimeout(0)` used to undo itself on the next write, so an idle timeout could close a socket that had turned it off.
+
 ## 1.10.2
 
 ### Patch Changes
