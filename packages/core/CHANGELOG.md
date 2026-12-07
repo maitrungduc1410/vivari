@@ -2,6 +2,12 @@
 
 From 1.1.0 on, entries are generated from [changesets](https://github.com/changesets/changesets). `@vivari/core` and `@vivari/react` are released together under the same version.
 
+## 1.9.0
+
+### Minor Changes
+
+- [`e62e6cb`](https://github.com/maitrungduc1410/vivari/commit/e62e6cb75f9a2709c11376936c4afd76911eb03b) Thanks [@maitrungduc1410](https://github.com/maitrungduc1410)! - Bun's full-stack dev server works in the VM, enough to run Hamur's `hamur dev` ([#75](https://github.com/maitrungduc1410/vivari/issues/75)). An `.html` import in a Bun process is an `HTMLBundle`, and a `Bun.serve` route holding one serves the page with its scripts and stylesheets bundled, using the `[serve.static]` plugins and `define` from the bunfig passed with `--config`. HMR is not implemented and says so; an edit shows on the next request. `Bun.build` gains `sourcemap` (line-level), `metafile`, CSS, `naming.chunk`/`naming.asset` and single-entry `splitting` (import() targets inlined, with a warning), and resolves import cycles the way the runtime does. `Bun.spawn` now honours `stdin`/`stdout`/`stderr`/`stdio` with Bun's defaults, so an inherited child's output reaches the terminal. The Hamur template is no longer experimental.
+
 ## 1.8.0
 
 ### Minor Changes
