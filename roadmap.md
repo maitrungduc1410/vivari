@@ -4000,3 +4000,17 @@ The parser is now a port of Node's `Dotenv::ParseContent` (`bindings/dotenv.js`)
 The same probe turned up two more gaps in that surface, closed here because they are one parser. `process.loadEnvFile()` did not exist at all (our `process` is a hand-written builtin, so Node's `internal/process/per_thread.js` was never vendored), and `node --env-file` carried its own hand-written reader whose rules disagreed with `util.parseEnv` in four ways: no inline comments, no multi-line quoted values, no `\n` unescaping, and quotes stripped only when both ends had one. `loadEnvFile` keeps Node's precedence rule (a variable already in `process.env` wins, which is exactly what kept the IDE's environment-only workaround working) and returns `undefined`; `--env-file` now calls `util.parseEnv` from the guest process, so the CLI and the API cannot disagree. Gate: `spike-util-parseenv.mjs` (offline, kernel tier).
 
 **Follow-up: four differences from Node's parser, found by fuzzing.** Hand-picked vectors all matched; 200,000 random inputs diffed against the host's `util.parseEnv` did not. (1) Node trims whitespace after an unquoted value (and after an unterminated quote, which takes the same path), so `A=1` followed by an indented `# c=2` is a comment there and was a key named `# c` here. After a quoted value Node does not trim, and that is kept. (2) Keys were sorted with `Array#sort`, which compares UTF-16 code units; `std::map<std::string>` compares UTF-8 bytes, so an emoji key came before `！` here and after it in Node. (3) and (4) Node returns a null-prototype object, so `__proto__=x` is an ordinary own key; ours was a plain object that dropped the key, and the spike had pinned that as Node's behaviour without asking Node. Separately, `node --env-file=a --env-file=b` let the first file win; Node lets the later file win between files while the starting environment still wins over both. After the fix: 0 differences in 900,000 fuzzed inputs, and the spike's new checks (12 of them) fail against the previous parser and shim.
+
+### `fs.writeFileSync(fd)` writes to the fd; `process.getBuiltinModule` exists
+
+`writeFileUtf8`, the binding Node's `fs.writeFileSync` calls for a string, always opened
+its first argument as a path. Given an fd, as `FileHandle.writeFile` gives it, it created a
+file named after the number at the root and left the fd's file empty, which is how pnpm's
+`pnpm-lock.yaml` came out empty in the VM. It now writes to the fd it is given and leaves it
+open. `process.getBuiltinModule(id)` answers a builtin through the module system, or
+`undefined` for anything that is not one; Nitro 3 (Nuxt 5) reaches `node:fs` and `node:url`
+through it at startup. Both shipped in [play-nuxt](https://github.com/atinux/play-nuxt)'s
+patched build since 1.3.6.
+
+Gate: `scripts/spike-node-fd-builtin.mjs` (offline), each against real Node; 6 of its 7 checks
+fail without the fixes.
