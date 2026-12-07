@@ -344,6 +344,41 @@ export function createRuntime({
     outputTty,
   });
 
+  // process.chdir() has to ask the filesystem. createProcess only normalizes the
+  // path, which made chdir to a missing directory succeed silently: `cd nope || …`
+  // in sh took the wrong branch and everything after `cd nope &&` ran in a
+  // directory that does not exist. Node's error shape: the code, its message, and
+  // `chdir '<from>' -> '<to>'`, with path and dest set.
+  const setCwd = process.chdir;
+  const CHDIR_ERRNO = { ENOENT: [-2, "no such file or directory"], ENOTDIR: [-20, "not a directory"], EACCES: [-13, "permission denied"], ELOOP: [-40, "too many symbolic links encountered"] };
+  process.chdir = (dir) => {
+    if (typeof dir !== "string") {
+      const e = new TypeError('The "directory" argument must be of type string. Received ' + (dir === null ? "null" : typeof dir));
+      e.code = "ERR_INVALID_ARG_TYPE";
+      throw e;
+    }
+    const from = process.cwd();
+    const parts = [];
+    for (const c of ((dir.startsWith("/") ? "" : from + "/") + dir).split("/")) {
+      if (!c || c === ".") continue;
+      if (c === "..") parts.pop();
+      else parts.push(c);
+    }
+    let code = null;
+    try {
+      if (syscalls.stat("/" + parts.join("/")).kind !== "dir") code = "ENOTDIR";
+    } catch (err) {
+      code = (err && (err.code || err.message)) || "ENOENT";
+    }
+    if (code) {
+      const [errno, desc] = CHDIR_ERRNO[code] || [-2, code];
+      const e = new Error(code + ": " + desc + ", chdir '" + from + "' -> '" + dir + "'");
+      Object.assign(e, { errno, code, syscall: "chdir", path: from, dest: dir });
+      throw e;
+    }
+    setCwd(dir);
+  };
+
   // process.kill(pid, signal): send a signal to another process via the kernel,
   // the same path child.kill() takes. Tools that manage their own children by pid
   // rely on this - NestJS's watch mode kills the app child with process.kill()

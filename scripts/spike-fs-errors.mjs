@@ -50,7 +50,9 @@ const out = [];
 // user code reads; the message is what a person reads, and it is included because
 // getting the properties right while printing a bare code would still leave every
 // log unreadable. ROOT is stripped so the host and the VM can be compared.
-const scrub = (s) => String(s).split(ROOT).join('<R>');
+// process.cwd() is resolved, so on macOS the host reports /private/var for /var.
+const REAL_ROOT = fs.realpathSync(ROOT);
+const scrub = (s) => String(s).split(REAL_ROOT).join('<R>').split(ROOT).join('<R>');
 const describe = (e) => {
   if (!e) return 'NO ERROR THROWN';
   const parts = [
@@ -121,6 +123,18 @@ const fresh = () => {
     attempt('mkdirSync-under-a-file', () => fs.mkdirSync(path.join(d, 'file.txt', 'sub')));
     attempt('statSync-under-a-file', () => fs.statSync(path.join(d, 'file.txt', 'sub')));
     attempt('readlinkSync-on-a-file', () => fs.readlinkSync(path.join(d, 'file.txt')));
+  }
+
+  // ── process.chdir: sh's cd || … depends on it throwing ───────────────────
+  {
+    const d = fresh();
+    fs.writeFileSync(path.join(d, 'file.txt'), 'x');
+    const back = process.cwd();
+    process.chdir(d);
+    attempt('chdir-missing', () => process.chdir('nope'));
+    attempt('chdir-to-a-file', () => process.chdir('file.txt'));
+    attempt('chdir-dot', () => process.chdir('.'));
+    process.chdir(back);
   }
 
   // ── already exists ───────────────────────────────────────────────────────

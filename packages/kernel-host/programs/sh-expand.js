@@ -51,8 +51,8 @@ function skipDollar(s, i) {
 
 // Quote-aware lexer. Emits word tokens with their quoting INTACT (expansion happens
 // later, at run time) and operator tokens for sequencing (; && ||), pipes (|) and
-// redirects (< > >> 2> 2>> 2>&1 1> 1>> 1>&2). fd-prefixed redirects (2>, 1>) are only
-// recognized when the digit sits directly before '>' with no space. A '#' starts a
+// redirects ([n]< [n]> [n]>> [n]>& [n]<&, the fd an optional single digit written
+// directly before the operator; the target is the next word). A '#' starts a
 // comment only at the start of a word, so "a # b" and a#b are not comments.
 function lex(s) {
   const toks = [];
@@ -66,16 +66,17 @@ function lex(s) {
     if (c === '$' && (s[i + 1] === '(' || s[i + 1] === '{')) { const j = skipDollar(s, i); cur += s.slice(i, j + 1); has = true; i = j; continue; }
     if (c === '#' && !has) break;
     if (/\s/.test(c)) { flush(); continue; }
-    if (c === '>') {
-      const fd = (has && (cur === '1' || cur === '2')) ? cur : null;
-      if (fd) { cur = ''; has = false; }
-      if (fd === '2' && s[i + 1] === '&' && s[i + 2] === '1') { op('2>&1'); i += 2; continue; }
-      if (fd === '1' && s[i + 1] === '&' && s[i + 2] === '2') { op('1>&2'); i += 2; continue; }
-      if (!fd) flush();
-      if (s[i + 1] === '>') { op((fd || '') + '>>'); i += 1; continue; }
-      op((fd || '') + '>'); continue;
+    if (c === '>' || c === '<') {
+      // A single digit directly before the operator is its fd (2>f, 3<f); with a
+      // space between, it is an ordinary argument (echo 2 >f).
+      const fd = (has && /^[0-9]$/.test(cur)) ? cur : null;
+      if (fd) { cur = ''; has = false; } else flush();
+      let v = c;
+      if (c === '>' && s[i + 1] === '>') { v = '>>'; i++; }
+      else if (s[i + 1] === '&') { v += '&'; i++; }
+      else if (c === '>' && s[i + 1] === '|') i++;
+      op((fd || '') + v); continue;
     }
-    if (c === '<') { flush(); op('<'); continue; }
     if (c === '|') { flush(); if (s[i + 1] === '|') { op('||'); i += 1; } else op('|'); continue; }
     if (c === '&' && s[i + 1] === '&') { flush(); op('&&'); i += 1; continue; }
     if (c === ';') { flush(); op(';'); continue; }
@@ -335,7 +336,7 @@ async function expandStage(stage) {
   const argv = [];
   for (const w of stage.argv.slice(i)) argv.push.apply(argv, await expandWord(w));
   const redirs = [];
-  for (const r of stage.redirs) redirs.push(r.file == null ? r : { type: r.type, file: await expandString(r.file) });
+  for (const r of stage.redirs) redirs.push(r.file == null ? r : Object.assign({}, r, { file: await expandString(r.file) }));
   return { assign: assign, argv: argv, redirs: redirs };
 }
 `;

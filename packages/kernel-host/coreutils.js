@@ -660,7 +660,7 @@ if (argv[2] === '-c') {
 
 // Parse a token stream into command-list elements. Each element is a pipeline
 // (stages separated by |) plus the operator that precedes it (; && ||). Each
-// stage is { argv, redirs:[{type,file?}] }.
+// stage is { argv, redirs:[{fd, op, dup, file}] }, redirects in source order.
 function parse(toks) {
   const els = [];
   let opBefore = ';';
@@ -674,10 +674,13 @@ function parse(toks) {
     const v = t.v;
     if (v === '|') { endStage(); continue; }
     if (v === ';' || v === '&&' || v === '||') { endPipe(); opBefore = v; continue; }
-    if (v === '2>&1' || v === '1>&2') { stage.redirs.push({ type: v }); continue; }
+    // A redirect: [n]op target. \`dup\` (>& <&) means the target names an fd.
+    const m = /^([0-9]?)(>>|>&|<&|>|<)$/.exec(v);
+    if (!m) continue;
+    const r = { fd: m[1] ? Number(m[1]) : (m[2][0] === '<' ? 0 : 1), op: m[2], dup: m[2].length === 2 && m[2][1] === '&', file: null };
     const tgt = toks[i + 1];
-    if (tgt && tgt.t === 'word') { stage.redirs.push({ type: v, file: tgt.v }); i += 1; }
-    else stage.redirs.push({ type: v, file: null });
+    if (tgt && tgt.t === 'word') { r.file = tgt.v; i += 1; }
+    stage.redirs.push(r);
   }
   endPipe();
   return els;
@@ -708,6 +711,55 @@ function envWith(assign) {
 
 // A stage arrives expanded (expandStage): leading NAME=value words are in
 // \`assign\`, the command and its arguments in \`argv\`.
+// The builtins: run in this process, because cd and export have to change it.
+// \`io\` is where they write; with redirects, runPipeline hands them the stage's
+// sinks. \`inPipeline\`: one stage of several, where exit ends only that stage.
+const SH_BUILTINS = new Set(['cd', 'pwd', 'export', ':', 'true', 'false', 'exit', 'history']);
+const STD_IO = { out: (s) => process.stdout.write(s), err: (s) => process.stderr.write(s) };
+function runBuiltin(cmd, args, io, inPipeline) {
+  if (cmd === 'cd') {
+    const dir = args[0] || process.env.HOME || '/';
+    try { process.chdir(dir); return 0; }
+    catch (e) {
+      const why = e.code === 'ENOENT' ? 'No such file or directory' : e.code === 'ENOTDIR' ? 'Not a directory' : (e.code || e.message);
+      io.err('sh: cd: ' + dir + ': ' + why + '\\n');
+      return 1;
+    }
+  }
+  if (cmd === 'pwd') { io.out(process.cwd() + '\\n'); return 0; }
+  if (cmd === 'export') {
+    for (const a of args) { const i = a.indexOf('='); if (i > 0) process.env[a.slice(0, i)] = a.slice(i + 1); }
+    return 0;
+  }
+  if (cmd === ':' || cmd === 'true') return 0;
+  if (cmd === 'false') return 1;
+  // \`exit\` is a builtin in every sh, and it was missing here: \`sh -c 'exit 3'\`
+  // went looking for a program called exit and reported 127 — a "not found" for
+  // something that is not a program. Anything Bun.\$ runs comes through here, so
+  // \`await \$\`exit 3\`\` saw the same wrong code.
+  if (cmd === 'exit') {
+    var wanted = args.length ? Number(args[0]) : shParams.status;
+    // POSIX: a non-numeric argument is an error, and the code is masked to 8 bits.
+    if (args.length && !Number.isFinite(wanted)) {
+      io.err('exit: ' + args[0] + ': numeric argument required\\n');
+      wanted = 2;
+    }
+    const code = ((wanted | 0) % 256 + 256) % 256;
+    if (inPipeline) return code;
+    process.exit(code);
+    return code;
+  }
+  // \`history\` lists the interactive command history (bash-style, 1-indexed).
+  if (cmd === 'history') {
+    const lines = commandHistory.map((h, i) => String(i + 1).padStart(4) + '  ' + h);
+    if (lines.length) io.out(lines.join('\\n') + '\\n');
+    return 0;
+  }
+  return 127;
+}
+
+// A stage arrives expanded (expandStage): leading NAME=value words are in
+// \`assign\`, the command and its arguments in \`argv\`.
 function runSimple(stage) {
   const assign = stage.assign, rest = stage.argv;
   if (!rest.length && !Object.keys(assign).length) return Promise.resolve(0);
@@ -718,39 +770,7 @@ function runSimple(stage) {
   }
   const cmd = rest[0];
   const args = rest.slice(1);
-  if (cmd === 'cd') {
-    try { process.chdir(args[0] || '/'); return Promise.resolve(0); }
-    catch (e) { process.stderr.write('cd: ' + (e.code || e.message) + '\\n'); return Promise.resolve(1); }
-  }
-  if (cmd === 'pwd') { process.stdout.write(process.cwd() + '\\n'); return Promise.resolve(0); }
-  if (cmd === 'export') {
-    for (const a of args) { const i = a.indexOf('='); if (i > 0) process.env[a.slice(0, i)] = a.slice(i + 1); }
-    return Promise.resolve(0);
-  }
-  if (cmd === ':' || cmd === 'true') return Promise.resolve(0);
-  if (cmd === 'false') return Promise.resolve(1);
-  // \`exit\` is a builtin in every sh, and it was missing here: \`sh -c 'exit 3'\`
-  // went looking for a program called exit and reported 127 — a "not found" for
-  // something that is not a program. Anything Bun.\$ runs comes through here, so
-  // \`await \$\`exit 3\`\` saw the same wrong code.
-  if (cmd === 'exit') {
-    var wanted = args.length ? Number(args[0]) : 0;
-    // POSIX: a non-numeric argument is an error, and the code is masked to 8 bits.
-    if (args.length && !Number.isFinite(wanted)) {
-      process.stderr.write('exit: ' + args[0] + ': numeric argument required\\n');
-      wanted = 2;
-    }
-    process.exit(((wanted | 0) % 256 + 256) % 256);
-    return Promise.resolve(0);
-  }
-  // \`history\` lists the interactive command history (bash-style, 1-indexed).
-  // Like cd/pwd it is a builtin, so it only works standalone — inside a pipeline
-  // it would be looked up on PATH (/bin/history.js, which doesn't exist).
-  if (cmd === 'history') {
-    const lines = commandHistory.map((h, i) => String(i + 1).padStart(4) + '  ' + h);
-    if (lines.length) process.stdout.write(lines.join('\\n') + '\\n');
-    return Promise.resolve(0);
-  }
+  if (SH_BUILTINS.has(cmd)) return Promise.resolve(runBuiltin(cmd, args, STD_IO, false));
   return new Promise((resolve) => {
     // A single command with no redirects takes our OWN fd 0, whatever that is. Saying
     // so matters when we do not have a terminal: \`sh -c node\` inside a captured
@@ -840,40 +860,57 @@ function inheritStdin(child) {
 
 // Execute a pipeline of >=1 stages: wire each stage's stdout into the next
 // stage's stdin, apply per-stage redirects, and resolve with the LAST stage's
-// exit code (sh semantics; no pipefail). Builtins are NOT special-cased here —
-// every stage is spawned (bash runs pipeline/redirected builtins in a subshell).
+// exit code (sh semantics; no pipefail).
+//
+// Redirects are applied LEFT TO RIGHT onto a small fd table per stage, the way a
+// shell dups descriptors: \`2>&1 > f\` points fd 2 at what fd 1 was (the terminal)
+// and only then moves fd 1 to f, while \`> f 2>&1\` sends both to f. Each table
+// entry is a sink: the terminal's stdout/stderr, the next stage, a file, or nowhere.
+// /dev/null, /dev/stdout and /dev/stderr are sinks too: the VFS has no device nodes.
+//
+// Builtins in a pipeline or with redirects run here, in this process, writing to
+// their stage's sinks (\`: > f\` truncates f instead of spawning a program called :).
 function runPipeline(stages) {
   return new Promise((resolveAll) => {
-    const specs = stages.map((s) => {
-      const sp = { argv: s.argv.slice(), assign: s.assign, stdinFile: null, outFile: null, outAppend: false, errFile: null, errAppend: false, errToOut: false };
-      for (const r of s.redirs) {
-        if (r.type === '<') sp.stdinFile = r.file;
-        else if (r.type === '>' || r.type === '1>') { sp.outFile = r.file; sp.outAppend = false; }
-        else if (r.type === '>>' || r.type === '1>>') { sp.outFile = r.file; sp.outAppend = true; }
-        else if (r.type === '2>') { sp.errFile = r.file; sp.errAppend = false; }
-        else if (r.type === '2>>') { sp.errFile = r.file; sp.errAppend = true; }
-        else if (r.type === '2>&1') sp.errToOut = true;
+    const n = stages.length;
+    const fds = [];
+    const plans = stages.map((st, idx) => {
+      const sinks = [idx === 0 ? { k: 'tty' } : { k: 'prev' }, idx === n - 1 ? { k: 'stdout' } : { k: 'next' }, { k: 'stderr' }];
+      let bad = false;
+      for (const r of st.redirs) {
+        if (r.file == null) { process.stderr.write('sh: syntax error: redirection with no target\\n'); bad = true; break; }
+        if (r.dup) {
+          if (r.file === '-') { sinks[r.fd] = { k: 'null' }; continue; }
+          if (!/^[0-9]$/.test(r.file) || !sinks[Number(r.file)]) { process.stderr.write('sh: ' + r.file + ': bad file descriptor\\n'); bad = true; break; }
+          sinks[r.fd] = sinks[Number(r.file)];
+          continue;
+        }
+        const abs = resolvePath(r.file);
+        if (abs === '/dev/null') { sinks[r.fd] = { k: 'null' }; continue; }
+        if (abs === '/dev/stdout' || abs === '/dev/stderr') { sinks[r.fd] = sinks[abs === '/dev/stdout' ? 1 : 2]; continue; }
+        try {
+          if (r.op === '<') sinks[r.fd] = { k: 'in', data: fs.readFileSync(abs) };
+          else { const f = fs.openSync(abs, r.op === '>>' ? 'a' : 'w'); fds.push(f); sinks[r.fd] = { k: 'file', fd: f }; }
+        } catch (e) {
+          process.stderr.write('sh: ' + r.file + ': ' + (e.code === 'ENOENT' ? 'No such file or directory' : (e.code || e.message)) + '\\n');
+          bad = true; break;
+        }
       }
-      return sp;
+      return { st: st, sinks: sinks, bad: bad };
     });
-    const n = specs.length;
-    // A stage with no command (e.g. \`> file\`, or a bare \`FOO=bar\`) is not spawned;
-    // its redirects still apply (opening \`>\` truncates the target), then it
-    // completes with status 0. A leading NAME=value prefix scopes env to the stage.
-    const children = specs.map((sp, idx) => {
-      if (!sp.argv.length) return null;
-      const assign = sp.assign, rest = sp.argv;
-      // SAY WHERE STDIN COMES FROM. Only the first stage of a pipeline reads the
-      // terminal, and even it does not when a \`<\` redirect took fd 0. Every other
-      // stage is fed by the stage before it. The child needs to know, because
-      // process.stdin.isTTY is what a program branches on: \`echo 'console.log(1)' |
-      // node\` has to run that text as a program, and it used to see a terminal, open
-      // a REPL, and treat the program as keystrokes.
-      const stdin = idx === 0 && !sp.stdinFile ? 'inherit' : 'pipe';
-      return cp.spawn(rest[0], rest.slice(1), {
+    // Does stage idx read what the stage before it writes? Not when a < took fd 0.
+    const fedByPrev = (idx) => idx < n && plans[idx].sinks[0].k === 'prev';
+    const isBuiltin = (p) => !p.bad && p.st.argv.length && SH_BUILTINS.has(p.st.argv[0]);
+    const children = plans.map((p) => {
+      if (p.bad || !p.st.argv.length || isBuiltin(p)) return null;
+      // SAY WHERE STDIN COMES FROM. Only a stage whose fd 0 is still the terminal
+      // inherits it; every other one is fed. process.stdin.isTTY is what a program
+      // branches on: \`echo 'console.log(1)' | node\` must run that text as a
+      // program, not open a REPL and treat it as keystrokes.
+      return cp.spawn(p.st.argv[0], p.st.argv.slice(1), {
         cwd: process.cwd(),
-        env: envWith(assign),
-        stdio: [stdin, 'pipe', 'pipe'],
+        env: envWith(p.st.assign),
+        stdio: [p.sinks[0].k === 'tty' ? 'inherit' : 'pipe', 'pipe', 'pipe'],
         vvRelayStdin: false,
       });
     });
@@ -881,12 +918,13 @@ function runPipeline(stages) {
     // signals EVERY stage so the whole pipeline dies, not just one.
     currentChild = children[0];
     currentKill = (sig) => { for (const c of children) { if (c) { try { c.kill(sig); } catch (e) {} } } };
-    const fds = [];
     const done = new Set();
     let lastCode = 0, remaining = n;
+    const endNext = (idx) => { const next = children[idx + 1]; if (next && fedByPrev(idx + 1)) { try { next.stdin.end(); } catch (_) {} } };
     const finish = (idx, code) => {
       if (done.has(idx)) return;
       done.add(idx);
+      endNext(idx);
       if (idx === n - 1) lastCode = code == null ? 0 : code;
       if (--remaining === 0) {
         for (const fd of fds) { try { fs.closeSync(fd); } catch (e) {} }
@@ -894,47 +932,38 @@ function runPipeline(stages) {
         resolveAll(lastCode);
       }
     };
+    const writer = (sink, idx) => (buf) => {
+      if (sink.k === 'stdout') process.stdout.write(buf);
+      else if (sink.k === 'stderr') process.stderr.write(buf);
+      else if (sink.k === 'file') { try { fs.writeSync(sink.fd, buf); } catch (e) {} }
+      else if (sink.k === 'next') { const next = children[idx + 1]; if (next && fedByPrev(idx + 1)) { try { next.stdin.write(buf); } catch (e) {} } }
+    };
+    const builtins = [];
     for (let idx = 0; idx < n; idx++) {
-      const sp = specs[idx], child = children[idx], isLast = idx === n - 1, next = children[idx + 1];
-      let outFd = null, errFd = null;
-      const outNull = sp.outFile != null && isDevNull(sp.outFile);
-      const errNull = sp.errFile != null && isDevNull(sp.errFile);
-      if (sp.outFile && !outNull) { try { outFd = fs.openSync(resolvePath(sp.outFile), sp.outAppend ? 'a' : 'w'); fds.push(outFd); } catch (e) { process.stderr.write('sh: ' + sp.outFile + ': ' + (e.code || e.message) + '\\n'); } }
-      if (sp.errFile && !errNull) { try { errFd = fs.openSync(resolvePath(sp.errFile), sp.errAppend ? 'a' : 'w'); fds.push(errFd); } catch (e) { process.stderr.write('sh: ' + sp.errFile + ': ' + (e.code || e.message) + '\\n'); } }
-      if (!child) { if (!isLast && next) { try { next.stdin.end(); } catch (_) {} } finish(idx, 0); continue; }
-      const writeOut = (buf) => {
-        if (outNull) return;
-        if (outFd != null) { try { fs.writeSync(outFd, buf); } catch (e) {} }
-        else if (!isLast && next) { try { next.stdin.write(buf); } catch (e) {} }
-        else process.stdout.write(buf);
-      };
-      const writeErr = (buf) => {
-        if (errNull) return;
-        if (errFd != null) { try { fs.writeSync(errFd, buf); } catch (e) {} }
-        else if (sp.errToOut) writeOut(buf);
-        else process.stderr.write(buf);
-      };
-      child.stdout.on('data', writeOut);
-      child.stderr.on('data', writeErr);
+      const p = plans[idx], child = children[idx];
+      const out = writer(p.sinks[1], idx), err = writer(p.sinks[2], idx);
+      if (!child) {
+        if (isBuiltin(p)) builtins.push(() => finish(idx, runBuiltin(p.st.argv[0], p.st.argv.slice(1), { out: out, err: err }, n > 1)));
+        else finish(idx, p.bad ? 1 : 0);
+        continue;
+      }
+      child.stdout.on('data', out);
+      child.stderr.on('data', err);
       child.on('error', (e) => {
-        process.stderr.write('sh: ' + (e && e.code === 'ENOENT' ? sp.argv[0] + ': not found' : ((e && e.message) || e)) + '\\n');
-        if (!isLast && next) { try { next.stdin.end(); } catch (_) {} }
+        err('sh: ' + (e && e.code === 'ENOENT' ? p.st.argv[0] + ': not found' : ((e && e.message) || e)) + '\\n');
         finish(idx, 127);
       });
-      child.on('close', (code) => {
-        if (!isLast && next) { try { next.stdin.end(); } catch (_) {} }
-        finish(idx, code);
-      });
-      if (idx === 0 && sp.stdinFile) {
-        if (!isDevNull(sp.stdinFile)) {
-          try { child.stdin.write(fs.readFileSync(resolvePath(sp.stdinFile))); }
-          catch (e) { process.stderr.write('sh: ' + sp.stdinFile + ': ' + (e.code || e.message) + '\\n'); }
-        }
+      child.on('close', (code) => finish(idx, code));
+      const in0 = p.sinks[0];
+      if (in0.k === 'in' || in0.k === 'null') {
+        if (in0.k === 'in') { try { child.stdin.write(in0.data); } catch (e) {} }
         try { child.stdin.end(); } catch (e) {}
-      } else if (idx === 0 && script) {
+      } else if (in0.k === 'tty' && script) {
         inheritStdin(child);
       }
     }
+    // After every child exists, so a builtin's output can reach the next stage.
+    for (const b of builtins) b();
   });
 }
 

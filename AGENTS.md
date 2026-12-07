@@ -1132,6 +1132,9 @@ The North Star is running the real npm/yarn/pnpm CLIs, not our from-scratch `pro
 - **An unmatched glob stays literal**, as in dash and bash. Many tools (`eslint`, `prettier`, `mocha`) take a quoted pattern and glob it themselves; an unquoted one is now expanded here first, exactly as a real shell would, so `**` means `*`.
 - **`sh-expand.js` is String.raw**, so it cannot contain a backtick or a dollar-brace; `BQ` stands in for the backtick. It is interpolated into `sh`'s template literal in `coreutils.js`.
 
+- **Redirects apply left to right onto a per-stage table of fds 0-2.** `2>&1 > f` sends stderr to the terminal and stdout to the file, `> f 2>&1` sends both to the file, and `>&2` makes stdout go wherever stderr goes at that point. A redirect that fails (a missing `<` file) fails that command with status 1 and does not run it. `/dev/null`, `/dev/stdout` and `/dev/stderr` are sinks, not paths. Builtins (`cd`, `pwd`, `:`, `exit`, `history`, ...) honour redirects and pipes too, so `: > f` truncates and `pwd | cat` works.
+- **`cd nope || echo failed` relies on `process.chdir` throwing.** The runtime checks the target with a `stat` before changing directory and throws Node's error (`ENOENT`/`ENOTDIR`, `syscall: 'chdir'`, `path`/`dest`, the same message). It used to succeed into a directory that did not exist. `spike-fs-errors.mjs` compares the error with the host's.
+
 `scripts/spike-sh-diff.mjs` holds all of it against `dash` and `bash --posix`; the gaps that remain are in its `KNOWN_GAPS`.
 
 ### `/bin` has every program under its bare name, before its first use
@@ -1872,7 +1875,7 @@ The repo ships **no built Wasm** (`pkg/`, `pkg-node/` are gitignored), so on a f
 - `node scripts/probe-realdev.mjs [vite|nest]` — the demo's exact flow headless: scaffolds the real project, `npm install`s, runs `npm run dev` / `npm run start:dev`, and asserts the colored banner/logs + a served response. **Needs network.** `probe-react.mjs` / `probe-nest.mjs` are the older API-gap probes.
 - `node scripts/probe-term.mjs` — interactive terminal: launches a live `sh`, feeds keystrokes via `kernel.sendStdin`, asserts echo + `cd`/`pwd`/backspace. No network. `spike-nest-watch.mjs` (net tier, CI) validates the Nest save→recompile→restart reload.
 - `node scripts/spike-debugger.mjs` — the breakpoint debugger's spike gate: instrumentation, breakpoint binding (incl. conditional), pause/step, scope + `evaluateOnCallFrame` (with TDZ), top-level `debugger;`, the real SAB channel, and an end-to-end `worker_threads` pause→evaluate→resume. **Run after any debugger change.** No network.
-- `node scripts/spike-sh-diff.mjs` (`--report` for the diffs): the VM's `sh` against `dash` and `bash --posix` over 97 script idioms. `KNOWN_GAPS` is the measured list of what it gets wrong; fixing one means deleting its entry, or the gate fails. **Run after touching `sh` in `coreutils.js`.**
+- `node scripts/spike-sh-diff.mjs` (`--report` for the diffs): the VM's `sh` against `dash` and `bash --posix` over 106 script idioms. `KNOWN_GAPS` is the measured list of what it gets wrong; fixing one means deleting its entry, or the gate fails. **Run after touching `sh` in `coreutils.js`.**
 - Browser smoke test: `npm run dev` (studio, Vite — opens on `http://localhost:5173` by default), pick a project + Run, then check the terminal (Vite/Nest colored output), edit a file in Monaco (⌘S to save → HMR/restart), and the preview iframe.
 - Headless studio check (no manual browser): the studio exposes `window.__ide` (the IdeController) in dev, so a CDP script can drive the whole flow — boot, assert `crossOriginIsolated` + kernel ready, `window.__ide.setSelectedDemo('react'|'nest')`
   + `window.__ide.runDemo()`, then poll the preview iframe's src + rendered content.
