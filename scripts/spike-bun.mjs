@@ -788,6 +788,12 @@ console.log("\n== bun run serve-options.ts (static, maxRequestBodySize, requestI
     "    const url = new URL(req.url);",
     "    if (url.pathname === '/ip') return new Response(JSON.stringify(server.requestIP(req)));",
     "    if (url.pathname === '/ip-foreign') return new Response(JSON.stringify(server.requestIP(new Request('http://x/'))));",
+    "    if (url.pathname === '/timeout') {",
+    "      const r = server.timeout(req, 30);",
+    "      const foreign = server.timeout(new Request('http://x/'), 5);",
+    "      let nonum = 'no-throw'; try { server.timeout(req, '3' as any); } catch (e: any) { nonum = e.message; }",
+    "      return new Response(JSON.stringify({ r: String(r), foreign: String(foreign), nonum }));",
+    "    }",
     "    if (url.pathname === '/id') return new Response(String(server.id));",
     "    if (url.pathname === '/proto') return new Response(String(server.url));",
     "    if (url.pathname === '/echo') return new Response('echoed');",
@@ -813,6 +819,14 @@ console.log("\n== bun run serve-options.ts (static, maxRequestBodySize, requestI
   ok(ipv && Number.isInteger(ipv.port) && ipv.port > 0 && ipv.port !== PORT, "…and the peer's own port, not the server's");
   const foreign = await httpGet(kernel, PORT, "/ip-foreign");
   ok(foreign.body.trim() === "null", "requestIP() of a Request the server did not receive is null, as in Bun");
+
+  // Hamur's dev server calls server.timeout(req, 0) before answering /_hamur/logs;
+  // without it every such request was a TypeError and a 500.
+  const to = await httpGet(kernel, PORT, "/timeout");
+  let tov = null;
+  try { tov = JSON.parse(to.body); } catch {}
+  ok(tov && tov.r === "undefined" && tov.foreign === "undefined", "server.timeout() returns undefined, and ignores a Request the server did not receive, as in Bun: " + to.body.trim());
+  ok(tov && tov.nonum === "timeout() requires a number", "…and refuses a non-number with Bun's own message");
 
   const id = await httpGet(kernel, PORT, "/id");
   ok(id.body.trim() === "options-demo", "the `id` option is exposed as server.id");
@@ -863,6 +877,53 @@ console.log("\n== bun run serve-idle.ts (idleTimeout is a real timer on a real s
   ok(!got.includes("STILL-OPEN"), "idleTimeout genuinely closed an idle connection (it used to be ignored entirely)");
   const closedAt = (got.find((s) => typeof s === "string" && s.startsWith("closed-after-ms:")) || "").split(":")[1];
   ok(closedAt !== undefined && Number(closedAt) >= 900, "…and it waited out the full idleTimeout (" + closedAt + "ms) rather than closing immediately");
+}
+
+console.log("\n== bun run serve-timeout.ts (server.timeout(req, n) is the socket's idle timer) ==");
+{
+  // Measured on bun 1.3.14 with this exact server: /plain "ab", /cut reset after
+  // ~1.5 s, /off "ab". A response that goes quiet longer than the request's timeout
+  // is cut; 0 turns the timer off again.
+  const PORT = 3961;
+  write("serve-timeout.ts", [
+    "const http = require('http');",
+    "const PORT = " + PORT + ";",
+    "const server = Bun.serve({",
+    "  port: PORT,",
+    "  fetch(req: Request, srv: any): Response {",
+    "    const p = new URL(req.url).pathname;",
+    "    if (p === '/cut') srv.timeout(req, 1);",
+    "    if (p === '/off') { srv.timeout(req, 1); srv.timeout(req, 0); }",
+    "    const enc = new TextEncoder();",
+    "    return new Response(new ReadableStream({ async start(c) { c.enqueue(enc.encode('a')); await Bun.sleep(2500); c.enqueue(enc.encode('b')); c.close(); } }));",
+    "  },",
+    "});",
+    "const get = (p: string) => new Promise<string>((done) => {",
+    "  let body = '';",
+    "  const req = http.get({ host: '127.0.0.1', port: PORT, path: p, agent: false }, (res: any) => {",
+    "    res.setEncoding('utf8');",
+    "    res.on('data', (d: string) => { body += d; });",
+    "    res.on('end', () => done(body));",
+    "    res.on('error', () => done(body + '|cut'));",
+    "    res.on('aborted', () => done(body + '|cut'));",
+    "  });",
+    "  req.on('error', () => done(body + '|cut'));",
+    "});",
+    "const out = await Promise.all(['/plain', '/cut', '/off'].map(get));",
+    "console.log('TIMEOUTRESULT:' + JSON.stringify(out));",
+    "server.stop();",
+    "process.exit(0);",
+  ].join("\n"));
+  const r = await kernel.start("bun", ["run", "serve-timeout.ts"], { cwd: APP, env: ENV, capture: true });
+  const o = (r.stdout || "") + (r.stderr || "");
+  if (LIVE) console.log(o);
+  const m = o.match(/TIMEOUTRESULT:(\[.*\])/);
+  const got = m ? JSON.parse(m[1]) : [];
+  console.log("  ->", JSON.stringify(got));
+  if (!m && r.stderr) console.log("  stderr:", r.stderr.trim().slice(0, 600));
+  ok(got[0] === "ab", "a quiet response with no per-request timeout runs to the end");
+  ok(typeof got[1] === "string" && got[1] !== "ab", "server.timeout(req, 1) cuts a response that goes quiet for longer, as Bun does: " + JSON.stringify(got[1]));
+  ok(got[2] === "ab", "…and server.timeout(req, 0) turns that timer off again");
 }
 
 console.log("\n== bun run serve-unix.ts (the `unix` option binds a real socket) ==");

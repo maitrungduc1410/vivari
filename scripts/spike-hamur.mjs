@@ -113,4 +113,25 @@ for (let i = 0; i < 60 && !edited.body.includes("Hamur edited in Vivari"); i++) 
   edited = await get("/");
 }
 ok(edited.body.includes("Hamur edited in Vivari"), "editing app/pages/index.ts shows on the next GET /", edited.status);
+
+// Hamur answers its dev data routes (/_hamur/logs, the devtools) only to a local
+// request: a loopback peer read through server.requestIP, a loopback Host and no
+// proxy header. A preview request carries no Host (a service worker cannot see
+// one, so the bridge's ClientRequest supplies 127.0.0.1) and the SW's
+// x-forwarded-prefix, which is not a proxy header to Hamur. When requestIP
+// answered null, every page printed "Refused /_hamur/logs from an unknown
+// address: no dev token" and the browser got a 403.
+console.log("\n== 6. a dev data route from the preview ==");
+const outBefore = h.out.length;
+const logs = await k.handleHttpRequest(PORT, {
+  port: PORT,
+  method: "GET",
+  url: "/_hamur/logs?once=1",
+  headers: { accept: "text/event-stream", "x-forwarded-prefix": `/preview/${PORT}` },
+  body: "",
+});
+const refused = h.out.slice(outBefore).join("").match(/Refused [^\n]*/);
+const logsBody = typeof logs.body === "string" ? logs.body : Buffer.from(logs.body || []).toString();
+ok(logs.status === 200, "GET /_hamur/logs with the headers a preview sends is answered, not refused", logs.status === 200 ? 200 : `${logs.status} ${logsBody.slice(0, 300)}`);
+ok(!refused, "hamur dev logs no refusal for it", refused && refused[0]);
 done();

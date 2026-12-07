@@ -966,6 +966,22 @@ export function createBunRuntime({ process, Buffer, require, makeCwdRequire, res
         if (!address) return null;
         return { address, family: address.includes(":") ? "IPv6" : "IPv4", port: socket.remotePort | 0 };
       },
+      // Sets the idle timeout, in seconds, of the socket the request arrived on;
+      // 0 (or less) turns it off, which is what a long-lived response (an
+      // event stream) asks for. As in Bun 1.3.14: it returns undefined, does
+      // nothing for a Request this server did not receive, and throws when
+      // `seconds` is not a number. The setting stays on the socket, so a later
+      // request on the same keep-alive connection inherits it.
+      timeout(request, seconds) {
+        if (typeof seconds !== "number") throw new Error("timeout() requires a number");
+        const socket = request && (requestSockets.get(request) || (upgradeCtx.get(request) || {}).socket);
+        if (!socket || typeof socket.setTimeout !== "function") return;
+        const ms = seconds > 0 ? seconds * 1000 : 0;
+        if (ms > 0 && socket.listenerCount("timeout") === 0) {
+          socket.on("timeout", () => { try { socket.end(); } catch {} });
+        }
+        socket.setTimeout(ms);
+      },
       get pendingRequests() { return 0; },
       pendingWebSockets: 0,
     };
