@@ -16,6 +16,7 @@ import { createHttpParserBinding } from "./bindings/http_parser.js";
 import { createZlibBinding, ZLIB_CONSTANTS } from "./bindings/zlib.js";
 import { createCryptoBinding } from "./bindings/crypto.js";
 import { createSqliteBinding } from "./bindings/sqlite.js";
+import { parseEnv } from "./bindings/dotenv.js";
 import { OS_SIGNALS, OS_ERRNO, OS_PRIORITY, OS_DLOPEN, UV_UDP_REUSEADDR, FS_CONSTANTS, CRYPTO_CONSTANTS } from "./bindings/constants.js";
 import { captureCallSites } from "../error-stack.js";
 
@@ -166,6 +167,11 @@ export function createInternalBinding({ syscalls, process, netLiveness, netServe
       },
       getOwnNonIndexProperties,
       isInsideNodeModules: () => isGuestCallerInNodeModules(),
+      // Backs util.parseEnv, and therefore every .env loader that asks Node for it.
+      // lib/util.js validates the argument and calls straight through; the parser is a
+      // port of Node's own Dotenv::ParseContent (bindings/dotenv.js), not a dotenv-format
+      // interpretation, because consumers compare us to Node.
+      parseEnv,
       // Backs util.getCallSites(). Upstream this reads V8's stack directly; the
       // same information is reachable from here through the structured-stack API
       // that Error.prepareStackTrace exposes, which is the same V8 CallSite the

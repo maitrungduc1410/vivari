@@ -427,6 +427,12 @@ const SPIKES = [
   // ways, so every session flow in Node was silently unusable; the jar that fixes
   // it lives in the kernel, and this drives it through a real in-VM server.
   { name: "cookie-session", file: "spike-cookie-session.mjs", net: false, needsWasm: true, timeout: 120000 },
+  // util.parseEnv / process.loadEnvFile / node --env-file: one parser, Node's. The binding
+  // was missing, so util.parseEnv was a function that THREW, and c12 (Nitro) only falls back
+  // to the dotenv package when the value is falsy — a .env killed the dev server before it
+  // printed a URL. Pinned vectors plus a differential check against the host's own parser,
+  // then the in-VM surface. needsWasm: it boots a kernel.
+  { name: "util-parseenv", file: "spike-util-parseenv.mjs", net: false, needsWasm: true, timeout: 120000 },
   // Persistent dependency cache (P1): pack node_modules → snapshot → wipe →
   // restore → require, against the real Wasm VFS. Offline + deterministic.
   // `needsWasm`: offline but requires the Node Wasm VFS build (pkg-node), so it
