@@ -3871,3 +3871,23 @@ The SDK's `fs.watch()` and `fs-change` were built on `vv-fs-changed`, which the 
 An embedder served their page from a host HTTPS dev server on `https://<name>.localhost`, the usual way to get a secure context (and so cross-origin isolation) without DNS, and fetched Pyodide assets from it inside the VM. The VM claims `*.localhost` as its own loopback, so the request never left the VM and failed with "…has no TLS", which they read as a certificate problem on their server. They had patched the predicate in the vendored assets to work around it.
 
 `BootOptions.localhostSubdomains: "host"` now takes `*.localhost` out of the one predicate net, http, fetch and tls share (`localRule` in `bindings/net.js`); the kernel stamps it into every process spec. The default stays `"vm"`: changing it would move names under running projects without anyone asking, and the opt-in keeps the relaxation visible. Plain `localhost` and the loopback literals are the VM's in both modes, because that is where in-VM dev servers are reached. It does not widen what the VM can reach, since the browser's fetch already reaches the host. The refusal now names the rule that matched and, for `*.localhost`, the option. Gated by `spike-localhost-subdomains.mjs`, which runs a host server and an in-VM server on the same port number so every answer says who served it.
+
+### Measuring the VM's `sh` against a real shell
+
+The VM's `sh` (in `kernel-host/coreutils.js`) has grown one fix at a time, each after a user's script misbehaved, and `npm run` hands every package.json script to it. Before choosing between keeping it hand-written and swapping its parser for a real one (mvdan/sh, as `sh-syntax`), we measured the gap. `scripts/spike-sh-diff.mjs` runs 83 common idioms under `dash` and `bash --posix` on the host and under the VM's `sh`, and compares stdout, stderr and the exit code. A case the two oracles disagree on is dropped as non-portable (`echo -n` was the only one). Whole run: about 14 s.
+
+Result: 33 of 83 match. The 50 gaps, recorded in the spike's `KNOWN_GAPS`:
+
+| Cause | Cases |
+| --- | --- |
+| No parameter expansion (`$VAR`, `${...}`, `$?`, `$1`, `~`, field splitting) | 15 |
+| No compound commands (`if`, `for`, `while`, `case`, `( )`, `{ }`, functions) | 8 |
+| Missing builtins (`test`/`[`, `printf`, `set`, `command`, `read`) | 9 |
+| Lexing (`#` inside quotes or a word, backslash escapes, `""`, `\`-newline, `!`) | 7 |
+| No `$(...)`, backticks, `$((...))`, globbing, here-documents | 6 |
+| Redirections (`>&2` dropped, `1>&2` ignored, order not left to right, redirected `:`) | 4 |
+| Not the shell: `process.chdir()` to a missing directory does not throw | 1 |
+
+What already works: quoting basics, `;`/`&&`/`||`, `exit`, plain redirections to and from files, `/dev/null`, `2>&1`, pipes, `NAME=value cmd`, `export`, `cd`.
+
+Two things came out of it. Most of the gaps are in parsing and expansion, not in running processes, which is the half a real parser would replace while our executor (spawn, pipes, TTY, signals) stays. And one gap is not the shell at all: `process.chdir()` to a missing directory does not throw in the VM, so `cd nope || …` takes the wrong branch. The spike fails if any listed gap starts passing, so the list shrinks with each fix rather than going stale.

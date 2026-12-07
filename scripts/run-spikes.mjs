@@ -344,6 +344,10 @@ const SPIKES = [
   // What an Emscripten addon (sharp's wasm32 build) reads off the runtime: process.report, fds 0-2, shared-memory randomness.
   { name: "wasm-addon-runtime", file: "spike-wasm-addon-runtime.mjs", net: false, needsWasm: true, timeout: 120000 },
   { name: "fs-errors", file: "spike-fs-errors.mjs", net: false, needsWasm: true, timeout: 120000 },
+  // The VM's `sh` against dash and bash --posix, idiom by idiom (every `npm run`
+  // script goes through it). KNOWN_GAPS in the spike is the measured list of what
+  // it gets wrong; a gap that starts passing fails too, so the list stays honest.
+  { name: "sh-diff", file: "spike-sh-diff.mjs", net: false, needsWasm: true, timeout: 300000 },
   // The HOST fs surface against the 1 MiB shared window: `fs.writeFile` and
   // `fs.readFile` hand over whole files, unlike a process's syscalls, which are
   // chunked to fit. Both directions used to fail at ~1 MiB, the write side
