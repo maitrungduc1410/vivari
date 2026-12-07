@@ -20,6 +20,7 @@ import { nativeAddonError } from "./builtins/bun-unsupported.js";
 // Bun.plugin's RUNTIME hooks. Both seams below are one boolean read until a
 // process actually calls Bun.plugin(), which no plain `node` process does.
 import { bunPluginsActive, bunPluginResolve, bunPluginLoad } from "./builtins/bun-build.js";
+import { HTMLBundle } from "./builtins/bun-html.js";
 
 // Captured at import time so a guest that reassigns `globalThis.eval` cannot get
 // between the loader and the modules it compiles. (The runtime does wrap the global
@@ -602,6 +603,13 @@ export function createModuleSystem({ fs, path, builtins, process, globals, nodeM
     // Node project meets in the browser. See builtins/bun-unsupported.js for the
     // message and the substitution map it carries.
     if (path.extname(filename) === ".node") throw nativeAddonError(filename);
+    // Bun's HTML import: under `bun`, `import page from "./index.html"` is an
+    // HTMLBundle that Bun.serve knows how to serve (builtins/bun-html.js). Under
+    // node the file is still compiled as JavaScript and fails the way Node does.
+    if (globalThis.Bun && providedSource == null && path.extname(filename) === ".html") {
+      module.exports = new HTMLBundle(filename);
+      return;
+    }
     // Bun.plugin onLoad. The hook owns the bytes for a path it matches, including
     // for a virtual module in its own namespace (which has no file behind it at
     // all). bun-build.js does the Bun loader -> JavaScript conversion, so this

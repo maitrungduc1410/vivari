@@ -55,10 +55,11 @@
 //      tier. The load-bearing proof would move to the least-run job.
 //
 // The cost of that choice is paid in the OPTION POLICY below: `minify`,
-// `splitting` and `sourcemap` are real compiler work this bundler does not do, so
-// they THROW, naming esbuild/rolldown as what to reach for when you need them. A
-// build that quietly ignored `minify` and reported success is the one outcome
-// this file exists to prevent.
+// `bytecode` and multi-entry `splitting` are real compiler work this bundler does
+// not do, so they THROW, naming esbuild/rolldown as what to reach for when you
+// need them. A build that quietly ignored `minify` and reported success is the
+// one outcome this file exists to prevent. `sourcemap` is implemented at line
+// granularity, and single-entry `splitting` degrades loudly (see each option).
 //
 // ---- option policy ----------------------------------------------------------
 // Same three answers as bun-serve.js, chosen the same way: IMPLEMENT when the
@@ -82,7 +83,7 @@
 // is a Promise already.
 
 import { transpileTypeScript } from "../typescript-transform.js";
-import { transpileEsm, rewriteCjsDynamicImport } from "../esm.js";
+import { transpileEsm, transpileEsmLive, esmBindingImportSpecs, rewriteCjsDynamicImport } from "../esm.js";
 import { parse as lexModule } from "../node/vendor/es-module-lexer.js";
 import { wyhash } from "./bun-hash.js";
 
@@ -148,22 +149,6 @@ export function normalizeBuildOptions(options, host) {
         "error next to what Bun's minifier does.",
     );
   }
-  if (opts.splitting) {
-    throw unimplemented(
-      "splitting",
-      "code splitting means computing which modules are shared between entry points " +
-        "and emitting them as separately-loadable chunks; this bundler emits exactly " +
-        "one file per entry point, with shared modules duplicated into each.",
-    );
-  }
-  if (opts.sourcemap !== undefined && opts.sourcemap !== false && opts.sourcemap !== "none") {
-    throw unimplemented(
-      "sourcemap",
-      "the transform chain (type strip -> JSX lowering -> ESM rewrite -> module " +
-        "wrapping) carries no position mappings, so any map emitted here would point " +
-        "at the wrong lines — which is worse than no map, because a debugger believes it.",
-    );
-  }
   if (opts.bytecode) {
     throw unimplemented("bytecode", "bytecode caching is a JavaScriptCore feature, and this runtime is not JavaScriptCore.");
   }
@@ -174,6 +159,9 @@ export function normalizeBuildOptions(options, host) {
         "neither produce nor run one.",
     );
   }
+  // `optimizeImports` tells Bun which barrel packages it may parse lazily. It is a
+  // speed hint with no effect on what the output computes, and this bundler has no
+  // lazy-barrel mode to switch on, so the hint is accepted and has nothing to do.
   for (const [key, why] of [
     ["publicPath", "there is no asset pipeline here to rewrite URLs for — this bundler emits no assets."],
     ["loader", "custom per-extension loaders need loader plugins this bundler does not have; the built-in set is js/jsx/ts/tsx/json/txt."],
@@ -194,6 +182,42 @@ export function normalizeBuildOptions(options, host) {
     if (typeof e !== "string" || !e) throw new TypeError("Bun.build({ entrypoints }) entries must be non-empty strings");
     return path.resolve(cwd, e);
   });
+  // The specifiers as written. An entry point goes through the plugins' onResolve
+  // like any import (Hamur's dev server builds `#hamur/dev-server-entry`, a module
+  // a plugin makes up), so the bundler needs the original text, not only the path.
+  const entrySpecs = entrypoints.slice();
+
+  // ---- splitting ------------------------------------------------------------
+  // Measured on bun 1.3.14: with one entry and no import(), `splitting: true`
+  // emits one entry-point file and no chunks, exactly what this bundler emits. An
+  // import() target becomes its own chunk under Bun; here it stays in the entry
+  // file and resolves from the bundle's registry, so the program behaves the same
+  // and only the deferred download is lost. That is the degrade-loudly case, and
+  // the warning is raised after the walk, only when a dynamic import was inlined.
+  // With several entries splitting means computing what they share, which is real
+  // unwritten work, so that still throws.
+  if (opts.splitting && entries.length > 1) {
+    throw unimplemented(
+      "splitting",
+      "with more than one entry point, code splitting means computing which modules are shared and emitting " +
+        "them as separately-loadable chunks; this bundler emits exactly one file per entry point, with shared " +
+        "modules duplicated into each. A single entry point is fine.",
+    );
+  }
+
+  // ---- sourcemap ------------------------------------------------------------
+  // The maps are LINE-level: each line of the output maps to the start of its
+  // source line. That is honest here because every pass in the chain (type
+  // strip, JSX lowering, ESM rewrite) keeps a module's lines where they were, so
+  // the line is right and only the column is coarse. `true` is "linked", as in Bun.
+  let sourcemap = "none";
+  if (opts.sourcemap === true) sourcemap = "linked";
+  else if (opts.sourcemap !== undefined && opts.sourcemap !== false) {
+    if (!["none", "linked", "inline", "external"].includes(opts.sourcemap)) {
+      throw new TypeError(`Bun.build({ sourcemap }) must be one of none, linked, inline, external, got ${JSON.stringify(opts.sourcemap)}`);
+    }
+    sourcemap = opts.sourcemap;
+  }
 
   // ---- target / format ------------------------------------------------------
   const target = opts.target === undefined ? "browser" : opts.target;
@@ -206,21 +230,21 @@ export function normalizeBuildOptions(options, host) {
   }
 
   // ---- naming ---------------------------------------------------------------
-  // `naming` as a string is the ENTRY template (Bun's shorthand). The chunk and
-  // asset templates can only ever be dead configuration here — there are no
-  // chunks without `splitting` (which throws above) and no assets without the
-  // loaders that produce them — so they throw rather than sit in the config
-  // looking effective.
+  // `naming` as a string is the ENTRY template (Bun's shorthand). `chunk` can
+  // only apply with code splitting, which never emits a chunk here (see above),
+  // so it is accepted and stays unused, exactly as it would under Bun with one
+  // entry. `asset` names the CSS file a JS entry's stylesheet imports produce.
   let entryNaming = DEFAULT_ENTRY_NAMING;
+  let assetNaming = DEFAULT_ENTRY_NAMING;
   if (typeof opts.naming === "string") entryNaming = opts.naming;
   else if (opts.naming && typeof opts.naming === "object") {
     if (opts.naming.entry) entryNaming = opts.naming.entry;
-    if (opts.naming.chunk !== undefined) {
-      throw unimplemented("naming.chunk", "this bundler emits no chunks (see `splitting`), so a chunk template can never apply.");
+    for (const key of ["chunk", "asset"]) {
+      if (opts.naming[key] !== undefined && typeof opts.naming[key] !== "string") {
+        throw new TypeError(`Bun.build({ naming.${key} }) must be a string`);
+      }
     }
-    if (opts.naming.asset !== undefined) {
-      throw unimplemented("naming.asset", "this bundler emits no assets — a non-JS import is a build error, not a copied file.");
-    }
+    if (opts.naming.asset) assetNaming = opts.naming.asset;
   } else if (opts.naming !== undefined) {
     throw new TypeError("Bun.build({ naming }) must be a string or an object");
   }
@@ -300,7 +324,10 @@ export function normalizeBuildOptions(options, host) {
   }
 
   return {
-    config: { entries, outdir, target, format, entryNaming, root, external, define, banner, footer, plugins, throw: shouldThrow },
+    config: {
+      entries, entrySpecs, outdir, target, format, entryNaming, assetNaming, root, external, define, banner, footer, plugins,
+      sourcemap, metafile: opts.metafile === true, throw: shouldThrow, splitting: !!opts.splitting,
+    },
     warnings,
   };
 }
@@ -420,6 +447,7 @@ const REQUIRE_CALLEES = new Set(["require", "__oc_require", "__oc_import"]);
  */
 export function scanAndDefine(src, defines) {
   const requires = [];
+  const dynamic = [];
   const defineKeys = defines ? Object.keys(defines) : [];
   const hasDefines = defineKeys.length > 0;
   // Longest first, so "process.env.NODE_ENV" wins over a define on "process".
@@ -444,7 +472,10 @@ export function scanAndDefine(src, defines) {
 
       if (!afterDot && REQUIRE_CALLEES.has(word)) {
         const lit = literalCallArgument(src, j);
-        if (lit) requires.push(lit.value);
+        if (lit) {
+          requires.push(lit.value);
+          if (word === "__oc_import") dynamic.push(lit.value);
+        }
       }
 
       if (hasDefines && !afterDot) {
@@ -481,7 +512,7 @@ export function scanAndDefine(src, defines) {
     i++;
   }
   out += src.slice(copied);
-  return { code: out, requires };
+  return { code: out, requires, dynamic };
 }
 
 function regexCanStart(prev) {
@@ -642,6 +673,17 @@ export function transformModule({ source, filename, loader, define }) {
     /* not parseable as a module — the CJS path below still applies */
   }
 
+  // `import.meta.*` defines have to land BEFORE the ESM pass, which rewrites
+  // `import.meta` into a helper object and leaves nothing for the token-level
+  // substitution below to match. (Hamur's dev client defines import.meta.worker.)
+  const metaKeys = define ? Object.keys(define).filter((k) => k.startsWith("import.meta.")) : [];
+  if (metaKeys.length) {
+    const metaDefine = Object.create(null);
+    for (const k of metaKeys) metaDefine[k] = define[k];
+    code = scanAndDefine(code, metaDefine).code;
+  }
+
+  const preEsm = code;
   const esm = transpileEsm(code, filename);
   let kind = "cjs";
   if (esm != null) {
@@ -655,7 +697,17 @@ export function transformModule({ source, filename, loader, define }) {
   }
 
   const scanned = scanAndDefine(code, define);
-  return { code: scanned.code, kind, requires: scanned.requires, exportNames, starFrom };
+  return {
+    code: scanned.code,
+    kind,
+    requires: scanned.requires,
+    dynamic: scanned.dynamic,
+    exportNames,
+    starFrom,
+    // Kept so a module that turns out to sit on an import cycle's back edge can be
+    // recompiled with live bindings (see markCycleBackEdges).
+    preEsm: kind === "esm" ? preEsm : null,
+  };
 }
 
 // ---- the graph walk ---------------------------------------------------------
@@ -669,17 +721,30 @@ export function transformModule({ source, filename, loader, define }) {
  * user-facing failures come back as error logs, which is what makes
  * `{ success: false, logs }` possible.
  */
-export async function bundleEntry({ entry, config, host, hooks }) {
+export async function bundleEntry({ entry, entrySpec, config, host, hooks }) {
   const { fs, path, resolve } = host;
   const logs = [];
   const error = (message, position) => { logs.push(makeLog("error", message, position)); };
 
   const modules = new Map(); // id -> { id, deps: Map<spec,id>, code, kind, file, dir, exportNames, starFrom }
+  // Stylesheets imported from JavaScript, in import order. Bun turns them into one
+  // CSS asset next to the entry's JS, and the importing module gets nothing.
+  const css = [];
   const externals = new Set();
   const order = [];
 
   // Resolve one specifier from one importer, honouring `external`, the target's
   // node-builtin policy, and any plugin onResolve hook.
+  // Where a virtual module's relative imports resolve from. Real bun uses the
+  // directory of the path onResolve returned and ignores an onLoad resolveDir
+  // (measured on 1.3.14), so an absolute path wins. A bare name like "entry"
+  // gets the onResolve resolveDir or the importer's directory, where bun would
+  // fail to resolve anything at all: looser than bun, never different.
+  function virtualDir(hooked, fallback) {
+    if (typeof hooked.path === "string" && path.isAbsolute(hooked.path)) return path.dirname(hooked.path);
+    return hooked.resolveDir || fallback;
+  }
+
   async function resolveSpec(spec, importer, importerDir) {
     if (isExternalSpec(spec, config.external)) { externals.add(spec); return { external: true }; }
 
@@ -687,7 +752,7 @@ export async function bundleEntry({ entry, config, host, hooks }) {
     if (hooked) {
       if (hooked.external) { externals.add(spec); return { external: true }; }
       if (hooked.namespace && hooked.namespace !== "file") {
-        return { id: hooked.namespace + ":" + hooked.path, virtual: true, resolveDir: hooked.resolveDir || importerDir };
+        return { id: hooked.namespace + ":" + hooked.path, virtual: true, resolveDir: virtualDir(hooked, importerDir) };
       }
       return { id: path.resolve(importerDir, hooked.path) };
     }
@@ -734,6 +799,18 @@ export async function bundleEntry({ entry, config, host, hooks }) {
     const loaded = await hooks.load(id, virtual);
     let source;
     let loader;
+    if ((loaded && loaded.loader === "css") || (!loaded && !virtual && path.extname(id) === ".css")) {
+      try {
+        css.push({ file: id, text: loaded ? loaded.contents : bundleCss(id, { fs, path }) });
+      } catch (e) {
+        error(`Could not read ${id}: ${(e && e.message) || e}`, { file: id });
+        modules.delete(id);
+        return null;
+      }
+      Object.assign(record, { code: "", kind: "cjs", exportNames: [], starFrom: [], source: "", imports: [] });
+      order.push(record);
+      return record;
+    }
     if (loaded) {
       source = loaded.contents;
       loader = loaded.loader;
@@ -772,6 +849,10 @@ export async function bundleEntry({ entry, config, host, hooks }) {
       return null;
     }
     record.code = transformed.code;
+    record.preEsm = transformed.preEsm;
+    record.dynamic = new Set(transformed.dynamic || []);
+    record.source = source;
+    record.imports = [];
     record.kind = transformed.kind;
     record.exportNames = transformed.exportNames;
     record.starFrom = transformed.starFrom;
@@ -780,16 +861,97 @@ export async function bundleEntry({ entry, config, host, hooks }) {
       const res = await resolveSpec(spec, id, record.dir);
       if (!res || res.external) continue;
       const child = await addModule(res.id, res);
-      if (child) record.deps.set(spec, res.id);
+      if (child) {
+        record.deps.set(spec, res.id);
+        record.imports.push({ path: res.id, original: spec });
+      }
     }
     order.push(record);
     return record;
   }
 
-  const entryRecord = await addModule(entry);
+  // An entry point a plugin claims is resolved by the plugin, from the cwd, the
+  // way Bun resolves it; everything else is the path on disk.
+  let entryRecord;
+  const hookedEntry = entrySpec ? await hooks.resolve(entrySpec, "", host.cwd || config.root) : null;
+  if (hookedEntry && hookedEntry.namespace && hookedEntry.namespace !== "file") {
+    entryRecord = await addModule(hookedEntry.namespace + ":" + hookedEntry.path, {
+      virtual: true,
+      resolveDir: virtualDir(hookedEntry, host.cwd || config.root),
+    });
+  } else if (hookedEntry && hookedEntry.path) {
+    entryRecord = await addModule(path.resolve(host.cwd || config.root, hookedEntry.path));
+  } else {
+    entryRecord = await addModule(entry);
+  }
   if (!entryRecord || logs.some((l) => l.level === "error")) return { logs, externals: [...externals] };
 
-  return { code: emitBundle({ entryRecord, order, externals: [...externals], config, logs, path }), logs, externals: [...externals] };
+  markCycleBackEdges(entryRecord, modules, config);
+  const emitted = emitBundle({ entryRecord, order, externals: [...externals], config, logs, path });
+  return {
+    code: emitted && emitted.code,
+    moduleLines: emitted && emitted.moduleLines,
+    order,
+    entryRecord,
+    css,
+    logs,
+    externals: [...externals],
+  };
+}
+
+/**
+ * The runtime's import-cycle rule, applied at build time. module.js compiles an
+ * ESM module with LIVE bindings when one of its static imports names a module
+ * that is still evaluating (an ancestor on the require stack): its eager import
+ * snapshots would otherwise read that module's exports in their TDZ. In a bundle
+ * the evaluation order is fixed by the graph, so the same set is known up front:
+ * walk the static imports depth first from the entry (then from each dynamic
+ * import target, which evaluates later on its own stack) and recompile every
+ * module with a binding import that points back at a module on the stack.
+ */
+function markCycleBackEdges(entryRecord, modules, config) {
+  const state = new Map(); // id -> 1 on the stack, 2 finished
+  const live = new Set();
+  const visit = (m) => {
+    state.set(m.id, 1);
+    let bindings = null;
+    for (const [spec, id] of m.deps) {
+      if (m.dynamic && m.dynamic.has(spec)) continue;
+      const child = modules.get(id);
+      if (!child) continue;
+      const st = state.get(id);
+      if (st === 1) {
+        if (m.preEsm != null) {
+          bindings = bindings || new Set(esmBindingImportSpecs(m.preEsm));
+          if (bindings.has(spec)) live.add(m);
+        }
+      } else if (!st) visit(child);
+    }
+    state.set(m.id, 2);
+  };
+  if (entryRecord) visit(entryRecord);
+  for (const m of modules.values()) {
+    for (const [spec, id] of m.deps) {
+      if (m.dynamic && m.dynamic.has(spec) && !state.get(id) && modules.get(id)) visit(modules.get(id));
+    }
+  }
+  for (const m of live) {
+    const code = transpileEsmLive(m.preEsm, m.id);
+    if (code != null) {
+      m.code = scanAndDefine(code, config.define).code;
+      m.live = true;
+    }
+  }
+}
+
+// A live-binding module runs its body inside `with`, which strict code rejects,
+// and an ES module (an "esm" bundle loaded by a browser or by real Node) is
+// strict throughout. The Function constructor's body is sloppy regardless of
+// where it is called from, so a live factory is built that way. The text goes in
+// as a template literal so the bundle keeps one output line per source line.
+function sloppyFactory(params, code) {
+  const body = code.replace(/\\|`|\$\{/g, (c) => "\\" + c);
+  return `Function(${params.split(", ").map((p) => JSON.stringify(p)).join(", ")}, \`\n${body}\n\`)`;
 }
 
 function dedupe(list) {
@@ -856,11 +1018,13 @@ function emitBundle({ entryRecord, order, externals, config, logs, path }) {
     const deps = {};
     for (const [spec, id] of m.deps) deps[spec] = id;
     const params = m.kind === "esm" ? "__oc_exports, __oc_require, __oc_module" : "exports, require, module, __filename, __dirname";
-    parts.push(
-      `__vv_def(${JSON.stringify(m.id)}, ${JSON.stringify(deps)}, ${JSON.stringify(m.file)}, ${JSON.stringify(m.dir)}, function (${params}) {\n` +
-        m.code +
-        `\n});`,
-    );
+    // The module's own lines start one line into this part; remembered so the
+    // source map can point each output line back at the line it came from.
+    const head = `__vv_def(${JSON.stringify(m.id)}, ${JSON.stringify(deps)}, ${JSON.stringify(m.file)}, ${JSON.stringify(m.dir)}, `;
+    parts.push({
+      module: m,
+      text: m.live ? head + sloppyFactory(params, m.code) + ");" : head + `function (${params}) {\n` + m.code + `\n});`,
+    });
   }
 
   if (config.format === "iife") {
@@ -875,11 +1039,27 @@ function emitBundle({ entryRecord, order, externals, config, logs, path }) {
   }
   if (config.footer) parts.push(config.footer);
 
-  let body = parts.filter((p) => p != null && p !== "").join("\n");
+  const moduleLines = [];
+  let line = config.format === "iife" ? 1 : 0;
+  const texts = [];
+  for (const p of parts) {
+    if (p == null || p === "") continue;
+    const text = typeof p === "string" ? p : p.text;
+    if (typeof p !== "string") moduleLines.push({ module: p.module, line: line + 1, lines: countLines(p.module.code) });
+    texts.push(text);
+    line += countLines(text);
+  }
+  let body = texts.join("\n");
   if (config.format === "iife") body = `(function () {\n${body}\n})();\n`;
   else body += "\n";
-  return body;
+  return { code: body, moduleLines };
 }
+
+const countLines = (text) => {
+  let n = 1;
+  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) n++;
+  return n;
+};
 
 /**
  * Re-export the entry's exports from the generated ESM file.
@@ -964,6 +1144,103 @@ function __vv_req(id) {
   return mod.exports;
 }`;
 
+
+// ---- CSS --------------------------------------------------------------------
+
+/**
+ * One stylesheet with its relative `@import`s inlined, depth first, each file
+ * once. `url()` references are left as written. This is concatenation, not a CSS
+ * compiler: no nesting lowering, no prefixing, no minification, and an `@import`
+ * of a package or a URL stays an `@import`. Each file is preceded by a
+ * `/* path *\/` comment, which is also what Bun's output does.
+ */
+export function bundleCss(file, { fs, path }, seen = new Set()) {
+  if (seen.has(file)) return "";
+  seen.add(file);
+  const text = fs.readFileSync(file, "utf8");
+  const dir = path.dirname(file);
+  const body = text.replace(
+    /@import\s+(?:url\(\s*)?(["'])([^"']+)\1\s*\)?\s*;/g,
+    (whole, _q, spec) => {
+      if (!spec.startsWith(".") && !spec.startsWith("/")) return whole;
+      const target = spec.startsWith("/") ? spec : path.resolve(dir, spec);
+      return bundleCss(target, { fs, path }, seen).trimEnd();
+    },
+  );
+  return `/* ${path.basename(file)} */\n${body.trimEnd()}\n`;
+}
+
+// ---- source maps ------------------------------------------------------------
+
+const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+function vlq(n) {
+  let v = n < 0 ? (-n << 1) | 1 : n << 1;
+  let out = "";
+  do {
+    let digit = v & 31;
+    v >>>= 5;
+    if (v > 0) digit |= 32;
+    out += B64[digit];
+  } while (v > 0);
+  return out;
+}
+
+/**
+ * A version-3 source map, LINE-level: every output line inside a module's body
+ * maps to column 0 of the same line in that module's source. The transform chain
+ * keeps lines in place (Sucrase, the ESM rewrite and the module wrapper all do),
+ * so the line a debugger or a stack trace lands on is the right one. Columns are
+ * not tracked, and that is the honest limit of this map.
+ *
+ * `moduleLines` is emitBundle's record of where each module's body starts;
+ * `mapDir` is the directory the map file lives in, which `sources` are relative to.
+ */
+export function buildSourceMap({ moduleLines, file, mapDir, path }) {
+  const sources = [];
+  const sourcesContent = [];
+  const byLine = [];
+  for (const { module, line, lines } of moduleLines) {
+    if (module.source == null || module.code === "") continue;
+    const idx = sources.length;
+    const virtual = !module.id.startsWith("/");
+    sources.push(virtual ? module.id : path.relative(mapDir, module.id) || path.basename(module.id));
+    sourcesContent.push(module.source);
+    const srcLines = countLines(module.source);
+    for (let k = 0; k < lines; k++) byLine[line + k] = [idx, Math.min(k, srcLines - 1)];
+  }
+  let mappings = "";
+  let prevSrc = 0;
+  let prevLine = 0;
+  const total = byLine.length;
+  for (let l = 0; l < total; l++) {
+    if (l > 0) mappings += ";";
+    const seg = byLine[l];
+    if (!seg) continue;
+    mappings += vlq(0) + vlq(seg[0] - prevSrc) + vlq(seg[1] - prevLine) + vlq(0);
+    prevSrc = seg[0];
+    prevLine = seg[1];
+  }
+  return { version: 3, file, sources, sourcesContent, mappings, names: [] };
+}
+
+/** Bun's metafile shape: inputs keyed relative to the cwd, outputs to the outdir. */
+function metaInputs(order, cwd, path) {
+  const inputs = {};
+  for (const m of order) {
+    const key = m.id.startsWith("/") ? path.relative(cwd, m.id) : m.id;
+    inputs[key] = {
+      bytes: byteLength(m.source || ""),
+      imports: (m.imports || []).map((i) => ({
+        path: i.path,
+        kind: m.kind === "esm" ? "import-statement" : "require-call",
+        original: i.original,
+      })),
+      format: m.kind === "esm" ? "esm" : "cjs",
+    };
+  }
+  return inputs;
+}
+
 // ---- logs + artifacts -------------------------------------------------------
 
 function makeLog(level, message, position) {
@@ -983,12 +1260,13 @@ function makeLog(level, message, position) {
  * worker and the browser worker realms this runs in.
  */
 export class BuildArtifact {
-  constructor({ path, text, kind, loader, hash }) {
+  constructor({ path, text, kind, loader, hash, type, sourcemap }) {
     this.path = path;
     this.kind = kind;
     this.loader = loader;
     this.hash = hash;
-    this.type = "text/javascript;charset=utf-8";
+    this.type = type || "text/javascript;charset=utf-8";
+    this.sourcemap = sourcemap || null;
     Object.defineProperty(this, "_text", { value: text, enumerable: false });
   }
   get size() { return byteLength(this._text); }
@@ -1006,6 +1284,12 @@ export class BuildArtifact {
 }
 
 const toBytes = (text) => new TextEncoder().encode(text);
+function base64(text) {
+  const bytes = toBytes(text);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
 const byteLength = (text) => toBytes(text).length;
 
 /** Bun's artifact hash. Ours is wyhash of the output bytes — a real content hash,
@@ -1243,35 +1527,108 @@ export function createBunBuild({ lazy, process, warn, resolveFrom }) {
     const logs = [];
     const outputs = [];
 
+    const metaIn = {};
+    const metaOut = {};
+    const write = (full, text) => {
+      try {
+        fs.mkdirSync(path.dirname(full), { recursive: true });
+        fs.writeFileSync(full, text);
+        return true;
+      } catch (e) {
+        logs.push(makeLog("error", `Could not write ${full}: ${(e && e.message) || e}`));
+        return false;
+      }
+    };
+    const artifactPathFor = (outPath) => (config.outdir ? path.join(config.outdir, outPath) : "./" + outPath);
+
     for (const entry of config.entries) {
       const result = await bundleEntry({
         entry,
+        entrySpec: config.entrySpecs[config.entries.indexOf(entry)],
         config,
-        host: { fs, path, resolve },
+        host: { fs, path, resolve, cwd },
         hooks: pluginHost,
       });
       logs.push(...result.logs);
       if (!result.code) continue;
+      if (config.splitting && result.order.some((m) => m.dynamic && m.dynamic.size)) {
+        warn(
+          "build-splitting-inlined",
+          "Bun.build({ splitting: true }): import() targets are bundled into the entry file instead of separate " +
+            "chunks. The program behaves the same; the deferred download is what is lost.",
+        );
+      }
 
       const rel = path.relative(config.root, entry);
       const dir = path.dirname(rel);
       const base = path.basename(rel);
       const name = base.slice(0, base.length - path.extname(base).length);
-      const hash = contentHash(result.code);
-      const outPath = applyNaming(config.entryNaming, { dir: dir === "." ? "" : dir, name, ext: "js", hash });
-      const artifactPath = config.outdir ? path.join(config.outdir, outPath) : "./" + outPath;
+      const naming = { dir: dir === "." ? "" : dir, name };
+      let code = result.code;
+      const outPath = applyNaming(config.entryNaming, { ...naming, ext: "js", hash: contentHash(code) });
+      const artifactPath = artifactPathFor(outPath);
 
-      if (config.outdir) {
-        const full = path.join(config.outdir, outPath);
-        try {
-          fs.mkdirSync(path.dirname(full), { recursive: true });
-          fs.writeFileSync(full, result.code);
-        } catch (e) {
-          logs.push(makeLog("error", `Could not write ${full}: ${(e && e.message) || e}`));
-          continue;
+      let mapArtifact = null;
+      if (config.sourcemap !== "none") {
+        const mapDir = path.dirname(config.outdir ? path.join(config.outdir, outPath) : path.resolve(cwd, outPath));
+        const map = JSON.stringify(
+          buildSourceMap({ moduleLines: result.moduleLines, file: path.basename(outPath), mapDir, path }),
+        );
+        if (config.sourcemap === "inline") {
+          code += `//# sourceMappingURL=data:application/json;base64,${base64(map)}\n`;
+        } else {
+          if (config.sourcemap === "linked") code += `//# sourceMappingURL=${path.basename(outPath)}.map\n`;
+          mapArtifact = new BuildArtifact({
+            path: artifactPath + ".map",
+            text: map,
+            kind: "sourcemap",
+            loader: "file",
+            hash: null,
+            type: "application/json;charset=utf-8",
+          });
         }
       }
-      outputs.push(new BuildArtifact({ path: artifactPath, text: result.code, kind: "entry-point", loader: "js", hash }));
+      const hash = contentHash(code);
+
+      if (config.outdir && !write(path.join(config.outdir, outPath), code)) continue;
+      if (mapArtifact && config.outdir && !write(path.join(config.outdir, outPath + ".map"), mapArtifact._text)) continue;
+      const entryArtifact = new BuildArtifact({ path: artifactPath, text: code, kind: "entry-point", loader: "js", hash, sourcemap: mapArtifact });
+      outputs.push(entryArtifact);
+      if (mapArtifact) outputs.push(mapArtifact);
+
+      // A stylesheet imported from JS becomes one CSS asset beside the entry,
+      // named with the ASSET template ([name] is the entry's), as in Bun.
+      if (result.css.length) {
+        const cssText = result.css.map((c) => c.text).join("");
+        const cssPath = applyNaming(config.assetNaming, { ...naming, ext: "css", hash: contentHash(cssText) });
+        if (config.outdir && !write(path.join(config.outdir, cssPath), cssText)) continue;
+        outputs.push(
+          new BuildArtifact({
+            path: artifactPathFor(cssPath),
+            text: cssText,
+            kind: "asset",
+            loader: "css",
+            hash: contentHash(cssText),
+            type: "text/css;charset=utf-8",
+          }),
+        );
+      }
+
+      if (config.metafile) {
+        Object.assign(metaIn, metaInputs(result.order, cwd, path));
+        const inputsOut = {};
+        for (const m of result.order) {
+          if (!m.source && m.code === "") continue;
+          inputsOut[m.id.startsWith("/") ? path.relative(cwd, m.id) : m.id] = { bytesInOutput: byteLength(m.code || "") };
+        }
+        metaOut["./" + outPath] = {
+          bytes: byteLength(code),
+          inputs: inputsOut,
+          imports: result.externals.map((e) => ({ path: e, kind: "import-statement", external: true })),
+          exports: result.entryRecord ? collectExportNames(result.entryRecord, result.order, []) : [],
+          entryPoint: path.relative(cwd, entry),
+        };
+      }
     }
 
     const success = !logs.some((l) => l.level === "error");
@@ -1282,7 +1639,9 @@ export function createBunBuild({ lazy, process, warn, resolveFrom }) {
         "Bun.build failed",
       );
     }
-    return { success, outputs: success ? outputs : [], logs };
+    const out = { success, outputs: success ? outputs : [], logs };
+    if (config.metafile) out.metafile = { inputs: metaIn, outputs: metaOut };
+    return out;
   }
 
   /**

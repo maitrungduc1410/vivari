@@ -284,6 +284,7 @@ import { createBunUnsupported, createBunFfi, assertNoPty, shimMessage, sandboxMe
 // why the bundler is ours rather than esbuild-wasm, and for the standing caveat
 // that the output bytes are NOT identical to real Bun's.
 import { createBunBuild } from "./bun-build.js";
+import { isHtmlBundle, createHtmlPages, readServeStatic } from "./bun-html.js";
 // Bun.Transpiler. scan()/scanImports() moved out with it when they stopped
 // throwing: they are backed by the module lexer and the require scanner the
 // bundler above already owns, and the two methods report DIFFERENT sets (see
@@ -416,6 +417,34 @@ export function createBunRuntime({ process, Buffer, require, makeCwdRequire, res
     const hostname = config.hostname;
     const port = config.port;
     let staticRoutes = config.staticRoutes;
+    // HTML routes (`routes: { "/": page }` with `page` an `.html` import) are
+    // bundled for the browser on request; see ./bun-html.js. Built on first use so
+    // a server with no HTML route never reads bunfig or loads a plugin.
+    const devOpt = opts.development;
+    const htmlMode = {
+      development: devOpt === undefined ? (process.env || {}).NODE_ENV !== "production" : !!devOpt,
+      hmr: devOpt === undefined || devOpt === true || (!!devOpt && typeof devOpt === "object" && devOpt.hmr !== false),
+    };
+    let htmlPages = null;
+    const pagesFor = () => {
+      if (htmlPages) return htmlPages;
+      const path = lazy("path");
+      const fs = lazy("fs");
+      const cwd = process.cwd();
+      htmlPages = createHtmlPages({
+        build: builder.build,
+        fs,
+        path,
+        cwd,
+        bunfig: readServeStatic({ fs, path, cwd, parseToml: (t) => formats.TOML.parse(t), bunfigPath: globalThis.__vvBunfigPath }),
+        loadPlugin: (spec, fromDir) => {
+          const r = resolveFrom ? resolveFrom(spec, fromDir) : { id: path.resolve(fromDir, spec) };
+          return require(r.id || r);
+        },
+        warn: serveWarnOnce,
+      });
+      return htmlPages;
+    };
     const maxRequestBodySize = config.maxRequestBodySize;
     // Bun's idleTimeout is in seconds; Node's socket.setTimeout is milliseconds,
     // and 0 means "no timeout" in both.
@@ -510,6 +539,11 @@ export function createBunRuntime({ process, Buffer, require, makeCwdRequire, res
     function dispatch(request, method) {
       return Promise.resolve().then(() => {
         const pathname = new URL(request.url).pathname;
+        // A file an HTML route's page references (/_bun/client/…, /chunk-…).
+        if (htmlPages) {
+          const asset = htmlPages.asset(pathname);
+          if (asset) return asset;
+        }
         // `static` is checked before `routes`, on an exact pathname only, which
         // is Bun's precedence. The stored Response is cloned per request because
         // a Response body can only be consumed once.
@@ -520,6 +554,7 @@ export function createBunRuntime({ process, Buffer, require, makeCwdRequire, res
         if (routes) {
           const m = matchRoute(routes, pathname, method);
           if (m) {
+            if (m.html) return pagesFor().serve(m.html, htmlMode);
             if (m.response !== undefined) return cloneResponse(m.response);
             request.params = m.params;
             // `cookies` belongs to BunRequest — the object a `routes` handler
@@ -1255,6 +1290,61 @@ export function createBunRuntime({ process, Buffer, require, makeCwdRequire, res
     }
   };
 
+  // ---- Bun.spawn's stdio --------------------------------------------------------
+  //
+  // Bun's defaults are NOT Node's: stdin "ignore", stdout "pipe", stderr "inherit"
+  // (measured on bun 1.3.14). An entry in `stdio: [in, out, err]` beats the matching
+  // `stdin`/`stdout`/`stderr` key, null means "ignore", and a stream that is not
+  // piped reads back as undefined on the Subprocess. stdin may also be data:
+  // bytes, a Blob (Bun.file included), a Response/Request or a ReadableStream,
+  // which Bun writes to the child and then closes.
+  //
+  // This used to pass none of it on, so every child was fully piped: a server
+  // started with stdio "inherit" (Hamur's dev runner) printed into a pipe nobody
+  // read, and its terminal stayed blank for the whole session.
+  const STDIO_NAMES = ["stdin", "stdout", "stderr"];
+  const STDIO_DEFAULTS = ["ignore", "pipe", "inherit"];
+  const isStdinData = (v) =>
+    ArrayBuffer.isView(v) ||
+    v instanceof ArrayBuffer ||
+    (typeof ReadableStream === "function" && v instanceof ReadableStream) ||
+    (v && typeof v === "object" && typeof v.arrayBuffer === "function");
+  function resolveSpawnStdio(opts) {
+    const list = Array.isArray(opts.stdio) ? opts.stdio : [];
+    const stdio = [];
+    let feed;
+    for (let fd = 0; fd < 3; fd++) {
+      let v = list[fd] !== undefined ? list[fd] : opts[STDIO_NAMES[fd]];
+      if (v === undefined) v = STDIO_DEFAULTS[fd];
+      if (v === null) v = "ignore";
+      if (v === fd) v = "inherit";
+      if (v === "pipe" || v === "inherit" || v === "ignore") { stdio.push(v); continue; }
+      if (fd === 0 && isStdinData(v)) { stdio.push("pipe"); feed = v; continue; }
+      throw new TypeError(
+        "Bun.spawn(): " + STDIO_NAMES[fd] + " " + (typeof v === "object" ? "object" : JSON.stringify(v)) +
+          " is not implemented in the Vivari shim. Supported: \"pipe\", \"inherit\", \"ignore\", null" +
+          (fd === 0 ? ", or data (bytes, Blob, Response, Request, ReadableStream) for stdin." : ".")
+      );
+    }
+    return { stdio, feed };
+  }
+  function feedStdin(stdin, data) {
+    const write = (bytes) => { try { stdin.end(Buffer.from(bytes)); } catch {} };
+    const fail = () => { try { stdin.end(); } catch {} };
+    if (ArrayBuffer.isView(data)) return write(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
+    if (data instanceof ArrayBuffer) return write(new Uint8Array(data));
+    if (typeof ReadableStream === "function" && data instanceof ReadableStream) {
+      const reader = data.getReader();
+      const pump = () => reader.read().then(({ done, value }) => {
+        if (done) return fail();
+        try { stdin.write(Buffer.from(value)); } catch {}
+        return pump();
+      }, fail);
+      return void pump();
+    }
+    Promise.resolve(data.arrayBuffer()).then((ab) => write(new Uint8Array(ab)), fail);
+  }
+
   function bunSpawn(cmdOrOpts, maybeOpts) {
     const cp = lazy("child_process");
     let cmd, opts;
@@ -1278,10 +1368,19 @@ export function createBunRuntime({ process, Buffer, require, makeCwdRequire, res
       ipc = openIpcChannel(ipcMode);
       childEnv = { ...childEnv, [IPC_PATH_ENV]: ipc.path, [IPC_MODE_ENV]: ipcMode };
     }
+    const io = resolveSpawnStdio(opts);
     const child = cp.spawn(file, args, {
       cwd: opts.cwd || process.cwd(),
       env: childEnv,
+      stdio: io.stdio,
     });
+    if (io.feed !== undefined && child.stdin) feedStdin(child.stdin, io.feed);
+    // Our ChildProcess keeps stdout/stderr objects even for "inherit" (it forwards
+    // through them) and "ignore", so piped-ness is read from what was asked for.
+    // An ignored stream is drained so its chunks are not buffered for nothing.
+    const piped = io.stdio.map((v) => v === "pipe");
+    if (io.stdio[1] === "ignore" && child.stdout) child.stdout.resume();
+    if (io.stdio[2] === "ignore" && child.stderr) child.stderr.resume();
     // Bun types `.stdout`/`.stderr` as ReadableStream, so we do have to adapt the
     // Node stream. This adapts by hand rather than calling `Readable.toWeb`.
     //
@@ -1321,17 +1420,18 @@ export function createBunRuntime({ process, Buffer, require, makeCwdRequire, res
     //               the handle is done with the process.
     const sub = {
       pid: child.pid,
-      stdout: web(child.stdout),
-      stderr: web(child.stderr),
-      stdin: child.stdin,
+      // Bun reports a stream that is not piped as undefined, not null.
+      stdout: piped[1] && child.stdout ? web(child.stdout) : undefined,
+      stderr: piped[2] && child.stderr ? web(child.stderr) : undefined,
+      stdin: io.feed === undefined && child.stdin ? child.stdin : undefined,
       exitCode: null,
       signalCode: null,
       killed: false,
       // A pty was refused above, so this is null rather than absent.
       terminal: null,
       readable: null,
-      writable: child.stdin || null,
-      stdio: [child.stdin || null, child.stdout || null, child.stderr || null],
+      writable: (io.feed === undefined && child.stdin) || null,
+      stdio: [(io.feed === undefined && child.stdin) || null, (piped[1] && child.stdout) || null, (piped[2] && child.stderr) || null],
       kill: (sig) => child.kill(sig),
       // The event loop's hold on the child, which is what lets a script start a
       // background process and still exit.
@@ -2405,10 +2505,12 @@ export function matchRoute(compiled, pathname, method) {
     const m = matchParts(route.parts, path);
     if (!m) continue;
     let value = route.value;
+    if (isHtmlBundle(value)) return { html: value, params: m.params };
     if (value && typeof value === "object" && !(RES && value instanceof RES) && typeof value.arrayBuffer !== "function") {
       const mm = value[(method || "GET").toUpperCase()];
       if (!mm) continue; // method not handled by this route -> keep looking
       value = mm;
+      if (isHtmlBundle(value)) return { html: value, params: m.params };
     }
     if (typeof value === "function") return { handler: value, params: m.params };
     return { response: value, params: m.params };

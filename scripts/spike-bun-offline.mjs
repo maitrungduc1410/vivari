@@ -91,6 +91,8 @@ import {
   isExternalSpec,
   PluginHost,
 } from "../packages/runtime/builtins/bun-build.js";
+// The HTML-import half Bun.serve uses for an HTMLBundle route. See bun-html.js.
+import { HTMLBundle, isHtmlBundle, scanHtml, rewriteHtml, readServeStatic, createHtmlPages } from "../packages/runtime/builtins/bun-html.js";
 // The Bun.spawn({ ipc }) channel's pure halves: the framing and the two
 // serialization modes. See the framing block at the bottom of this file for why
 // they are pinned here rather than only in the kernel spike.
@@ -4237,9 +4239,7 @@ console.log("== Bun.build: the option policy (nothing is silently ignored) ==");
   const REJECTED = [
     ["minify", { minify: true }, "no minifier"],
     ["minify (partial)", { minify: { whitespace: true } }, "no minifier"],
-    ["splitting", { splitting: true }, "one file per entry point"],
-    ["sourcemap", { sourcemap: "linked" }, "no position mappings"],
-    ["sourcemap:true", { sourcemap: true }, "no position mappings"],
+    ["splitting (several entries)", { entrypoints: ["./a.ts", "./b.ts"], splitting: true }, "one file per entry point"],
     ["bytecode", { bytecode: true }, "JavaScriptCore"],
     ["compile", { compile: true }, "NATIVE executable"],
     ["publicPath", { publicPath: "/s/" }, "no asset pipeline"],
@@ -4248,8 +4248,6 @@ console.log("== Bun.build: the option policy (nothing is silently ignored) ==");
     ["conditions", { conditions: ["custom"] }, "fixed condition set"],
     ["packages", { packages: "external" }, "list the packages in `external`"],
     ["env", { env: "inline" }, "define-generation pass"],
-    ["naming.chunk", { naming: { chunk: "[name].js" } }, "emits no chunks"],
-    ["naming.asset", { naming: { asset: "[name].js" } }, "emits no assets"],
   ];
   for (const [name, opts, phrase] of REJECTED) {
     const m = threw(opts);
@@ -4259,6 +4257,14 @@ console.log("== Bun.build: the option policy (nothing is silently ignored) ==");
   // `sourcemap: "none"` / false are the DEFAULT, so they must not throw — a policy
   // that rejects the value meaning "I don't want one" would be a bug of its own.
   ok(threw({ sourcemap: "none" }) === "" && threw({ sourcemap: false }) === "" && threw({ minify: false }) === "", "the falsy/none forms of the rejected options are accepted (they ask for nothing)");
+  // Implemented since Hamur's dev server needed them: line-level source maps,
+  // single-entry splitting (import() targets inlined, with a warning), and the chunk/asset
+  // naming templates. An unknown sourcemap mode is still a typo, not a no-op.
+  ok(["linked", "inline", "external", true].every((v) => threw({ sourcemap: v }) === ""), "sourcemap linked/inline/external/true are accepted");
+  ok(norm({ sourcemap: true }).config.sourcemap === "linked", "…and `true` means linked, as in Bun");
+  ok(/must be one of none, linked, inline, external/.test(threw({ sourcemap: "hidden" })), "…while an unknown mode is rejected, listing the real ones");
+  ok(threw({ splitting: true }) === "", "splitting with ONE entry point is accepted");
+  ok(threw({ naming: { entry: "[name].mjs", chunk: "[name]-[hash].mjs", asset: "assets/[name]-[hash].[ext]" } }) === "", "naming.chunk and naming.asset are accepted (asset names the CSS file)");
 
   // Validation that catches a typo before anything is written.
   ok(/must be one of browser, bun, node/.test(threw({ target: "deno" })), "an unknown target is rejected, listing the ones that exist");
@@ -4446,8 +4452,10 @@ console.log("== Bun.build: a real bundle that runs (multi-file + npm dep + JSON)
     // A file the bundler has no loader for is an error, not an empty module.
     w("src/styles.css", "body { color: red }");
     w("src/withcss.ts", 'import "./styles.css"; export const ok = 1;');
-    const css = await Bun.build({ entrypoints: ["./src/withcss.ts"], target: "node", root: "./src" });
-    ok(!css.success && css.logs.some((l) => /No loader for/.test(l.message) && /styles\.css/.test(l.message)), "an unsupported file type is a build error naming the file, not a silently dropped import");
+    w("src/data.bin", "\u0000");
+    w("src/withbin.ts", 'import "./data.bin"; export const ok = 1;');
+    const bin = await Bun.build({ entrypoints: ["./src/withbin.ts"], target: "node", root: "./src" });
+    ok(!bin.success && bin.logs.some((l) => /No loader for/.test(l.message) && /data\.bin/.test(l.message)), "an unsupported file type is a build error naming the file, not a silently dropped import");
 
     // Build-time plugins: onResolve into a namespace + onLoad supplying it, and an
     // onLoad that changes how a real file on disk is read. Both async, because a
@@ -4506,6 +4514,200 @@ console.log("== Bun.build: a real bundle that runs (multi-file + npm dep + JSON)
     let cleared = "";
     try { req("spike:config"); } catch (e) { cleared = String(e.message); }
     ok(/Cannot find module/.test(cleared), "Bun.plugin.clearAll() really unregisters the hooks");
+  } finally {
+    fsMod.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+console.log("== Bun.build for a dev server: source maps, CSS, metafile, cycles, virtual entries (Hamur) ==");
+{
+  const os = nodeRequire("node:os");
+  const fsMod = nodeRequire("node:fs");
+  const pathMod = nodeRequire("node:path");
+  const dir = fsMod.mkdtempSync(pathMod.join(os.tmpdir(), "vv-bun-build-dev-"));
+  const w = (rel, s) => {
+    const p = pathMod.join(dir, rel);
+    fsMod.mkdirSync(pathMod.dirname(p), { recursive: true });
+    fsMod.writeFileSync(p, s);
+  };
+  // `strict` runs the bundle the way a browser runs <script type="module">: every
+  // line strict. The ESM export lines are dropped because new Function is a script.
+  const run = (code, { strict = false } = {}) => {
+    const m = { exports: {} };
+    const body = (strict ? '"use strict";\n' : "") + code.replace(/^export .*$/gm, "");
+    try {
+      new Function("module", "exports", "require", body)(m, m.exports, () => { throw new Error("no host require"); });
+    } catch (e) {
+      return { __threw: String((e && e.message) || e) };
+    }
+    return m.exports;
+  };
+  // Base64 VLQ, enough to read which source line an output line maps to.
+  const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  const vlq = (seg) => {
+    const out = [];
+    let v = 0, shift = 0;
+    for (const ch of seg) {
+      const d = B64.indexOf(ch);
+      v += (d & 31) << shift;
+      if (d & 32) { shift += 5; continue; }
+      out.push(v & 1 ? -(v >> 1) : v >> 1);
+      v = 0; shift = 0;
+    }
+    return out;
+  };
+  // Map an output line (0-based) to [sourceIndex, sourceLine] by replaying the deltas.
+  const lookup = (map, outLine) => {
+    let src = 0, line = 0, hit = null;
+    map.mappings.split(";").forEach((group, i) => {
+      for (const seg of group.split(",").filter(Boolean)) {
+        const f = vlq(seg);
+        if (f.length >= 4) { src += f[1]; line += f[2]; if (i === outLine && !hit) hit = [src, line]; }
+      }
+    });
+    return hit;
+  };
+  try {
+    w("src/index.ts", [
+      'import "./style.css";',
+      'import { greet } from "./greet";',
+      "export const out: string = greet(\"map\");",
+    ].join("\n"));
+    w("src/greet.ts", ["// line 0", "", "export function greet(who: string): string {", '  return "hi " + who; // MARK', "}"].join("\n"));
+    w("src/style.css", '@import "./base.css";\nbody { color: red }\n');
+    w("src/base.css", "html { margin: 0 }\n");
+    const sys = createModuleSystem({ fs: fsMod, path: pathMod, builtins: {}, process, nodeModules: { has: () => false, require: () => ({}), internalBinding: () => ({}) } });
+    const proc = { env: {}, argv: ["bun"], cwd: () => dir, stdout: process.stdout, stderr: process.stderr, stdin: process.stdin };
+    const warned = [];
+    const Bun = createBunRuntime({
+      process: proc,
+      Buffer,
+      require: nodeRequire,
+      resolveFrom: (spec, from) => sys.resolveFilename(spec, from),
+    }).Bun;
+
+    // ---- source maps, in Bun's three shapes ----
+    const linked = await Bun.build({ entrypoints: ["./src/index.ts"], root: "./src", outdir: "./out", sourcemap: "linked" });
+    ok(linked.success, "a build with sourcemap:'linked' succeeds");
+    const entry = linked.outputs.find((o) => o.kind === "entry-point");
+    const mapArt = linked.outputs.find((o) => o.kind === "sourcemap");
+    const code = entry ? await entry.text() : "";
+    ok(!!mapArt && entry.sourcemap === mapArt, "linked: a separate artifact of kind 'sourcemap', also reachable as entry.sourcemap (Bun's shape)");
+    ok(/\/\/# sourceMappingURL=index\.js\.map\s*$/.test(code), "…and the JS ends with a sourceMappingURL naming it");
+    const map = mapArt ? JSON.parse(await mapArt.text()) : { sources: [], mappings: "" };
+    ok(map.version === 3 && map.sources.includes("../src/greet.ts"), "the map's sources are relative to the map's own directory");
+    ok(map.sourcesContent && map.sourcesContent[map.sources.indexOf("../src/greet.ts")].includes("// MARK"), "…and it carries sourcesContent");
+    const markLine = code.split("\n").findIndex((l) => l.includes("// MARK"));
+    const hit = lookup(map, markLine);
+    ok(!!hit && map.sources[hit[0]] === "../src/greet.ts" && hit[1] === 3, `the output line holding \`// MARK\` maps back to greet.ts line 3 (got ${JSON.stringify(hit && [map.sources[hit[0]], hit[1]])})`);
+    const inline = await Bun.build({ entrypoints: ["./src/index.ts"], root: "./src", sourcemap: "inline" });
+    const inlineCode = await inline.outputs.find((o) => o.kind === "entry-point").text();
+    ok(/\/\/# sourceMappingURL=data:application\/json;base64,/.test(inlineCode) && !inline.outputs.some((o) => o.kind === "sourcemap"), "inline: a data URL and no separate artifact");
+    const external = await Bun.build({ entrypoints: ["./src/index.ts"], root: "./src", sourcemap: "external" });
+    ok(!/sourceMappingURL/.test(await external.outputs.find((o) => o.kind === "entry-point").text()) && external.outputs.some((o) => o.kind === "sourcemap"), "external: a map artifact and no comment in the JS");
+
+    // ---- CSS imported from JS becomes an asset, as Bun does it ----
+    const cssArt = linked.outputs.find((o) => o.kind === "asset");
+    const cssText = cssArt ? await cssArt.text() : "";
+    ok(!!cssArt && cssArt.loader === "css" && /\.css$/.test(cssArt.path), "a stylesheet the JS imports is emitted as an asset artifact with the css loader");
+    ok(cssText.includes("html { margin: 0 }") && cssText.includes("body { color: red }") && cssText.indexOf("html") < cssText.indexOf("body"), "…with its relative @import inlined before the rules that follow it");
+    ok(run(code.replace(/\/\/# sourceMappingURL=.*$/m, "")).__threw === undefined, "…and the JS still runs, the CSS import being an empty module there");
+
+    // ---- metafile, in the shape Hamur reads ----
+    const meta = await Bun.build({ entrypoints: ["./src/index.ts"], root: "./src", metafile: true });
+    const inputs = meta.metafile ? Object.keys(meta.metafile.inputs) : [];
+    ok(inputs.includes(pathMod.join("src", "greet.ts")) || inputs.includes("src/greet.ts"), `metafile.inputs is keyed relative to the cwd (got ${JSON.stringify(inputs)})`);
+    const idx = meta.metafile && (meta.metafile.inputs["src/index.ts"] || {});
+    ok(Array.isArray(idx.imports) && idx.imports.some((i) => i.path === pathMod.join(dir, "src/greet.ts") && i.original === "./greet"), "…each input lists its imports with the absolute path and the original specifier");
+    ok(meta.metafile && Object.keys(meta.metafile.outputs).some((k) => k.startsWith("./")), "…and outputs are keyed './<path>'");
+
+    // ---- an import cycle that reads a `const` across its back edge ----
+    // a evaluates first, requires b, and b's import of `C` from a is a binding
+    // to a module still evaluating. The runtime compiles such a module with live
+    // bindings (module.js importsModuleInProgress); the bundle must do the same or
+    // the eager snapshot reads `C` in its TDZ. This is what killed Hamur's
+    // server bundle (SEALED_OVERHEAD).
+    w("cyc/a.ts", 'import { useC } from "./b"; export const C = 5; export const out = () => useC();');
+    w("cyc/b.ts", 'import { C } from "./a"; export function useC() { return C * 2; }');
+    const cyc = await Bun.build({ entrypoints: ["./cyc/a.ts"], target: "node", format: "cjs", root: "./cyc" });
+    const cycOut = run(await cyc.outputs[0].text());
+    ok(cyc.success && typeof cycOut.out === "function" && cycOut.out() === 10, `a back-edge import of a const reads the live binding (got ${JSON.stringify(cycOut.__threw || (cycOut.out && cycOut.out()))})`);
+    const cycEsm = await Bun.build({ entrypoints: ["./cyc/a.ts"], root: "./cyc" });
+    const strictOut = run(await cycEsm.outputs[0].text(), { strict: true });
+    ok(!strictOut.__threw, `…and the ESM bundle of it still parses as strict code, which is how a browser loads it (${strictOut.__threw || "ok"})`);
+
+    // ---- an entrypoint that only a plugin can resolve (#hamur/dev-server-entry) ----
+    // Real bun (1.3.14) resolves a virtual module's relative imports from the
+    // directory of the PATH onResolve returned, and ignores an onLoad resolveDir.
+    const virtPlugin = (withPath) => ({ name: "virt", setup(b) {
+      b.onResolve({ filter: /^virtual:entry$/ }, () => ({ path: withPath ? pathMod.join(dir, "src", "entry.virtual.ts") : "entry", namespace: "app" }));
+      b.onLoad({ filter: /.*/, namespace: "app" }, () => ({ contents: 'import { greet } from "./greet"; export const v = greet("virtual");', loader: "ts", resolveDir: pathMod.join(dir, "src") }));
+    } });
+    const virt = await Bun.build({ entrypoints: ["virtual:entry"], root: "./src", target: "node", format: "cjs", plugins: [virtPlugin(true)] });
+    ok(virt.success && run(await virt.outputs[0].text()).v === "hi virtual", "an entry point resolved by a plugin's onResolve bundles, its relative imports read from the directory of the path it returned");
+    if (!virt.success) console.log("  logs:", virt.logs.map(String).join("\n         "));
+
+    // ---- splitting with one entry: same program, chunks inlined, said once ----
+    w("split/a.ts", 'export const load = () => import("./b").then((m) => m.b);');
+    w("split/b.ts", "export const b = 41 + 1;");
+    const realWarn = console.warn;
+    console.warn = (m) => warned.push(String(m));
+    let split;
+    try {
+      split = await Bun.build({ entrypoints: ["./split/a.ts"], target: "node", format: "cjs", root: "./split", splitting: true });
+    } finally {
+      console.warn = realWarn;
+    }
+    const splitOut = run(await split.outputs[0].text());
+    ok(split.success && split.outputs.length === 1 && (await splitOut.load()) === 42, "splitting:true with an import() bundles into one file whose dynamic import still resolves");
+    ok(warned.some((m) => /splitting: true.*import\(\) targets are bundled into the entry file/.test(m)), "…and says that the import() target was inlined instead of chunked");
+
+    // ---- the HTML page server Bun.serve uses for an HTMLBundle route ----
+    w("web/index.html", [
+      "<!doctype html><html><head>",
+      '  <link rel="stylesheet" href="./page.css">',
+      '  <script type="module" src="./main.ts"></script>',
+      '  <script src="https://cdn.example/x.js"></script>',
+      "</head><body></body></html>",
+    ].join("\n"));
+    w("web/page.css", "h1 { color: blue }\n");
+    w("web/main.ts", 'import msg from "virtual:msg"; document.title = msg + (import.meta.hot ? "-hot" : "") + "-" + process.env.NODE_ENV + "-" + __FLAG__;');
+    w("web/plug.js", 'module.exports = { name: "msg", setup(b) { b.onResolve({ filter: /^virtual:msg$/ }, () => ({ path: "msg", namespace: "m" })); b.onLoad({ filter: /.*/, namespace: "m" }, () => ({ contents: "export default \\"from-plugin\\"", loader: "ts" })); } };');
+    w("web/bunfig.toml", '[serve.static]\nplugins = ["./plug.js"]\ndefine = { "__FLAG__" = "\\"F\\"" }\n');
+    const bunfig = readServeStatic({ fs: fsMod, path: pathMod, cwd: dir, parseToml: Bun.TOML.parse, bunfigPath: pathMod.join(dir, "web/bunfig.toml") });
+    ok(bunfig.plugins[0] === "./plug.js" && bunfig.define.__FLAG__ === '"F"', "[serve.static] plugins and define are read from the --config bunfig");
+    const pageWarn = [];
+    const pages = createHtmlPages({
+      build: Bun.build, fs: fsMod, path: pathMod, cwd: dir, bunfig,
+      loadPlugin: (spec, from) => nodeRequire(pathMod.resolve(from, spec)),
+      warn: (k) => pageWarn.push(k),
+    });
+    const bundle = new HTMLBundle(pathMod.join(dir, "web/index.html"));
+    ok(isHtmlBundle(bundle) && bundle.index.endsWith("web/index.html") && String(bundle) === "[object HTMLBundle]" && Object.keys(bundle).length === 0, "an HTMLBundle has Bun's shape: no own keys, .index, [object HTMLBundle]");
+    const html = await (await pages.serve(bundle, { development: true, hmr: true })).text();
+    const js = /<script type="module" crossorigin src="(\/_bun\/client\/main-[0-9a-f]{16}\.js)" data-bun-dev-server-script><\/script>/.exec(html);
+    const css = /<link rel="stylesheet" href="(\/_bun\/asset\/[0-9a-f]{16}\.css)">/.exec(html);
+    ok(!!js && !!css, "dev+hmr: the page gets Bun's /_bun/client and /_bun/asset tags in place of its own");
+    ok(!/main\.ts|page\.css/.test(html) && html.includes("https://cdn.example/x.js"), "…the local tags are gone and a cross-origin classic script is left as written");
+    const jsBody = js ? await pages.asset(js[1]).text() : "";
+    ok(/from-plugin/.test(jsBody) && /development/.test(jsBody) && /"F"/.test(jsBody) && !/import\.meta\.hot/.test(jsBody), "the script was bundled with the bunfig plugin and define, NODE_ENV inlined and import.meta.hot replaced");
+    ok(css && /h1 \{ color: blue \}/.test(await pages.asset(css[1]).text()), "…and the stylesheet is served from its asset URL");
+    ok(pageWarn.includes("html-hmr"), "…and HMR, which is not implemented, is said out loud");
+    // An edit is picked up on the next request, and the old file stops being served.
+    await new Promise((r) => setTimeout(r, 20));
+    w("web/main.ts", 'document.title = "edited";');
+    const html2 = await (await pages.serve(bundle, { development: true, hmr: true })).text();
+    const js2 = /src="(\/_bun\/client\/main-[0-9a-f]{16}\.js)"/.exec(html2);
+    ok(js2 && js && js2[1] !== js[1] && /edited/.test(await pages.asset(js2[1]).text()), "editing an imported file rebuilds the page under a new URL");
+    ok(js && pages.asset(js[1]) === null, "…and the previous bundle is dropped rather than kept for the whole session");
+    const prod = await (await pages.serve(new HTMLBundle(pathMod.join(dir, "web/index.html")), { development: false, hmr: false })).text();
+    ok(/src="\/chunk-[0-9a-f]{8}\.js"/.test(prod) && /href="\/chunk-[0-9a-f]{8}\.css"/.test(prod), "production: Bun's /chunk-<hash> URLs");
+
+    // The scanner's edges, which decide what Bun bundles and what it leaves alone.
+    const scanned = scanHtml('<script src="/a.js"></script><script type="module">inline()</script><script type="module" src="//x/y.js"></script><script type=module src=/b.ts></script><link rel="preload stylesheet" href="c.css"><link rel="icon" href="i.png">');
+    ok(scanned.scripts.length === 1 && scanned.scripts[0].src === "/b.ts", "only local module scripts with a src are bundled (classic, inline and protocol-relative are not)");
+    ok(scanned.styles.length === 1 && scanned.styles[0].href === "c.css", "…and only local stylesheet links");
+    ok(rewriteHtml("<html><body>x</body></html>", { remove: [], head: ["<x>"] }) === "<html><head><x></head><body>x</body></html>", "a page without <head> gets one");
   } finally {
     fsMod.rmSync(dir, { recursive: true, force: true });
   }

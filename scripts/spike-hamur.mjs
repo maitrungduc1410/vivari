@@ -1,24 +1,24 @@
 // Spike (NET): the shipped Hamur template installs, starts and renders in the VM.
 //
-// It is the template's graduation gate, and step 2 is RED today. The install
-// passes, postinstall `hamur typegen` included. `hamur dev` then needs Bun's
-// full-stack dev server, which the Bun shim does not have: an HTML import
-// served by `Bun.serve({ routes, development: { hmr } })` with bunfig
-// `[serve.static]` plugins, and `Bun.build({ splitting, sourcemap })` for its
-// SSR worker. Registered in the net tier, which is `continue-on-error`, so it
-// reports without blocking.
-//
-// It runs the template as a user does: the shipped files, the manifest's own
-// install and dev commands, and asserts what a user sees:
+// It is the template's graduation gate. It runs the template as a user does:
+// the shipped files and the manifest's own install and dev commands. `hamur dev`
+// is Bun's full-stack dev server underneath (an HTML import served by Bun.serve
+// with bunfig [serve.static] plugins, and Bun.build with splitting and linked
+// source maps for the SSR worker), so a green run here is the end-to-end proof
+// of that support. It asserts what a user sees:
 //
 //   1. `bun install` exits 0, with hamur 0.0.3 in the tree.
 //   2. `bun run dev` binds the template's declared port.
 //   3. GET / renders the page.
+//   4. The browser shell links a client script that loads and parses as a
+//      strict ES module (a browser refuses anything else).
+//   5. Editing a page shows up on the next request.
 //
 //   run:  node scripts/spike-hamur.mjs            (VV_LIVE=1 to stream output)
 
 import { bootSpikeKernel, writeProject, defaultEnv, LIVE } from "./lib/spike-harness.mjs";
 import { loadShippedTemplates } from "./lib/shipped-templates.mjs";
+import { parse as parseJs } from "../packages/runtime/vendor/acorn.mjs";
 
 let failed = 0;
 const ok = (cond, msg, got) => {
@@ -83,4 +83,25 @@ for (let i = 0; i < 120 && page.status !== 200; i++) {
   if (page.status !== 200) await new Promise((r) => setTimeout(r, 1000));
 }
 ok(page.status === 200 && page.body.includes("Hamur on Vivari"), "GET / renders the page", page.status);
+
+console.log("\n== 4. the client shell ==");
+const shell = await get("/_hamur/shell");
+const script = /<script[^>]*src="(\/_bun\/client\/[^"]+\.js)"/.exec(shell.body);
+ok(shell.status === 200 && !!script, "/_hamur/shell links a bundled /_bun/client script", shell.status);
+if (script) {
+  const js = await get(script[1]);
+  let parseErr = null;
+  try { parseJs(js.body, { ecmaVersion: "latest", sourceType: "module" }); } catch (e) { parseErr = e.message; }
+  ok(js.status === 200 && parseErr === null, "…which loads and parses as a strict ES module", parseErr || js.status);
+}
+
+console.log("\n== 5. an edit ==");
+const pageFile = `${dir}/app/pages/index.ts`;
+k.writeFile(pageFile, String(k.readFile(pageFile)).replace("Hamur on Vivari", "Hamur edited in Vivari"));
+let edited = { status: 0, body: "" };
+for (let i = 0; i < 60 && !edited.body.includes("Hamur edited in Vivari"); i++) {
+  await new Promise((r) => setTimeout(r, 1000));
+  edited = await get("/");
+}
+ok(edited.body.includes("Hamur edited in Vivari"), "editing app/pages/index.ts shows on the next GET /", edited.status);
 done();

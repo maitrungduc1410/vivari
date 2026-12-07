@@ -7709,12 +7709,13 @@ button { padding: .6rem 1.2rem; border-radius: 8px; border: 1px solid #00dc82; b
 // is the html starter `bun create hamur` writes, minus its editor, agent and
 // test files, pinned to 0.0.3.
 //
-// It installs in the VM (including the postinstall `hamur typegen`), but the dev
-// server does not start yet: Hamur's dev runner is Bun's full-stack dev server
-// (an HTML import served by `Bun.serve({ routes, development: { hmr } })` with
-// bunfig `[serve.static]` plugins, and `Bun.build({ splitting, sourcemap })` for
-// SSR), which the Bun shim does not have. scripts/spike-hamur.mjs runs this
-// template's own install and dev command and stays red until those land.
+// `hamur dev` is Bun's full-stack dev server underneath: an HTML import served
+// by `Bun.serve` with bunfig `[serve.static]` plugins (bun-html.js), and
+// `Bun.build({ splitting, sourcemap })` for the SSR worker. HMR is not
+// implemented, so an edit shows on the next request or reload, and the shim
+// says so once in the terminal. scripts/spike-hamur.mjs runs this template's
+// own install and dev command, renders a page, loads the client shell and
+// checks that an edit is picked up.
 function hamurTemplate(): TemplateDef {
   return {
     manifest: {
@@ -7732,7 +7733,6 @@ function hamurTemplate(): TemplateDef {
       reload: false,
       install: "bun install",
       dev: "bun run dev",
-      experimental: true,
     },
     files: {
       "package.json": `{

@@ -27,7 +27,7 @@ That decision has a consequence worth stating up front, because it is the whole 
 | `Bun.dns.lookup` | A DNS-over-HTTPS endpoint via `fetch()` | A page has no resolver. The browser resolves names inside `fetch()` and never hands the address back — a platform privacy boundary, not a missing shim. `Bun.dns.prefetch` and `getCacheStats` do **not** throw: see below |
 | `bun build --compile` | `bun build <entry> --outfile=<file>` | It emits a standalone native executable with the Bun runtime embedded |
 
-A few things are **not implemented rather than impossible**, and the error says so in different words, because "stop and redesign" and "send a patch" are not the same advice: `Bun.spawn({ terminal: true })` (a pty could be emulated in JavaScript; the kernel gives a child plain pipes today), `Bun.SQL`'s SQLite adapter (use the `bun:sqlite` module), `Bun.build`'s `minify` / `splitting` / `sourcemap` options (see [Bundling](#bundling-with-bunbuild) below), and Bun macros, which need no capability the sandbox lacks.
+A few things are **not implemented rather than impossible**, and the error says so in different words, because "stop and redesign" and "send a patch" are not the same advice: `Bun.spawn({ terminal: true })` (a pty could be emulated in JavaScript; the kernel gives a child plain pipes today), `Bun.SQL`'s SQLite adapter (use the `bun:sqlite` module), `Bun.build`'s `minify` option and `splitting` across several entry points (see [Bundling](#bundling-with-bunbuild) below), hot module replacement for HTML routes, and Bun macros, which need no capability the sandbox lacks.
 
 **Zstandard** is in that second group. `Bun.zstdCompressSync` and its three siblings throw, and so does `node:zlib`'s `zstd*` family: every Rust zstd compressor is a binding to the C library, which does not build for the Wasm target Vivari's codec compiles to. Nothing about the format is browser-hostile — closing this means putting a pure-Rust engine in the crate. Brotli used to be listed here and no longer is: `node:zlib`'s `brotli*` functions compress and decompress for real, interoperably with libbrotli. `gzipSync` / `gunzipSync` / `deflateSync` / `inflateSync` are real and unaffected, on both the `Bun` global and `node:zlib`.
 
@@ -307,6 +307,8 @@ The module's other exports are complete too: `xit`/`xtest`/`xdescribe`, `setDefa
 
 `$` has the four shell-level defaults — `$.cwd(dir)`, `$.env(vars)`, `$.nothrow()`, `$.throws(bool)` — which apply to every command after them, while a per-command modifier still wins. `new $.Shell()` is a fresh shell with its own defaults, which is what lets a library set `$.cwd()` without moving yours, and `$.ShellError` is the class a failed command throws, so the `catch (e) { if (e instanceof $.ShellError) }` from Bun's docs works.
 
+`Bun.spawn()` follows Bun's stdio defaults: stdin is ignored, stdout is piped and stderr goes to your own stderr. `stdin`, `stdout`, `stderr` and `stdio: [...]` take `"pipe"`, `"inherit"`, `"ignore"` or `null`, and stdin also takes bytes, a `Blob`, a `Response`, a `ReadableStream` or a `Bun.file()`, which is written to the child. A stream that is not piped is `undefined` on the Subprocess. Sending stdout or stderr to a file descriptor or a `Bun.file()` is not implemented yet and says so.
+
 `Bun.spawn()`'s `Subprocess` now carries `exitCode`, `signalCode`, `killed`, `stdio`, `terminal` and `ref`/`unref`. `exitCode` is the one to know: it is `null` while the process runs **and** when a signal killed it (the name is in `signalCode` then), and it is a number after a normal exit. `killed` becomes true after any exit, not only after `kill()` — both of those are Bun's behaviour, not ours. `resourceUsage()` refuses, since `getrusage(2)` is a measurement only a kernel can take.
 
 ### Talking to a child process: `Bun.spawn({ ipc })`
@@ -545,9 +547,29 @@ This is a different bundler, not a port of Bun's. Bun's is a Zig program with it
 What is promised is that the bundle **runs and computes the same thing**. Please do not file a bug about the bytes; please do file one about behaviour.
 :::
 
-Vivari's bundler is written against the runtime's own module resolver rather than delegating to esbuild, so that `Bun.build` works in a project with nothing installed — as it does under real Bun — and so that a bundle contains exactly what `require` would have loaded here. The trade is capability: **`minify`, `splitting`, `sourcemap` and `bytecode` throw** rather than being silently dropped from a build that then reports success. When you need them, run a real bundler; `esbuild`, Rollup, Rspack and Vite all work in-VM, and `esbuild` is aliased to `esbuild-wasm` for you.
+Vivari's bundler is written against the runtime's own module resolver rather than delegating to esbuild, so that `Bun.build` works in a project with nothing installed — as it does under real Bun — and so that a bundle contains exactly what `require` would have loaded here. The trade is capability: **`minify`, `bytecode` and `splitting` with more than one entry point throw** rather than being silently dropped from a build that then reports success. When you need them, run a real bundler; `esbuild`, Rollup, Rspack and Vite all work in-VM, and `esbuild` is aliased to `esbuild-wasm` for you.
+
+What does work beyond the basics: `sourcemap` (`"linked"`, `"inline"`, `"external"`, or `true` for linked), with line-level mappings, so a stack trace points at the right line of your source but not the exact column; `metafile`; CSS entry points and imports, with `@import` inlined; `naming.chunk` and `naming.asset`; and `splitting: true` with a single entry point. That last one builds the same program, but `import()` targets are bundled into the entry file instead of separate chunks, so you lose the deferred download and nothing else; the build says so once.
 
 `target: "browser"` refuses a Node builtin by name instead of emitting a bundle that fails on first run — list it in `external` if you are supplying it yourself. `bun build --compile` is refused for the reason in the table above.
+
+## HTML imports and the full-stack dev server
+
+Importing an `.html` file in a Bun process gives you an `HTMLBundle`, and a `Bun.serve` route that holds one serves the page with its scripts and styles bundled for the browser, the way Bun's full-stack dev server does:
+
+```ts
+import page from "./index.html";
+
+Bun.serve({
+  port: 3000,
+  development: true,
+  routes: { "/": page },
+});
+```
+
+Local `<script type="module" src>` and `<link rel="stylesheet">` tags are bundled with `Bun.build` and rewritten to Bun's URLs; classic, inline and cross-origin tags are left alone. The `plugins` and `define` under `[serve.static]` in the bunfig passed with `--config` are applied. The page is rebuilt when a file it imports changes.
+
+**Hot module replacement is not implemented.** With `development: { hmr: true }` the server says so once and `import.meta.hot` is undefined; reload the page to see an edit. This is what [Hamur](https://hamur.dev)'s `hamur dev` runs on, and the Hamur template in the Studio uses it.
 
 ## Plugins
 

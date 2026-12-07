@@ -465,9 +465,9 @@ async function doBuild(rest) {
   let outfile = null;
   // A flag we do not know is NOT dropped: it is very likely a real bun build
   // option, and quietly ignoring one is the failure this whole subsystem exists
-  // to avoid. Options Bun has and this bundler does not (--minify, --splitting,
-  // --sourcemap) are passed through to Bun.build so that IT produces the message
-  // explaining what is missing and why.
+  // to avoid. Options Bun has and this bundler does not (--minify, --splitting
+  // with several entries) are passed through to Bun.build so that IT produces the
+  // message explaining what is missing and why.
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
     const eq = a.indexOf('=');
@@ -675,8 +675,8 @@ function helpText() {
     '  bun --version           print the shim Bun version',
     '',
     "Note: bun build uses Vivari's own bundler, so its output is NOT byte-identical",
-    'to real bun build (no tree shaking, no minifier). --minify/--splitting/--sourcemap',
-    'are refused rather than ignored; use esbuild or rollup when you need them.',
+    'to real bun build (no tree shaking, no minifier). --minify and --splitting with',
+    'several entries are refused rather than ignored; use esbuild or rollup for those.',
   ].join(NL);
 }
 

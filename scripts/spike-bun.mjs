@@ -1278,6 +1278,92 @@ console.log("\n== bun run subprocess.ts (Bun.spawn's Subprocess surface) ==");
   ok(got.includes("connected:false"), "…and connected reports no channel");
 }
 
+// 12d2) Bun.spawn's stdio. Bun's defaults are stdin "ignore", stdout "pipe",
+// stderr "inherit", and `stdio: [...]` beats the per-stream keys (read off the
+// 1.3.14 binary). The shim used to drop `stdio` entirely, so Hamur's dev
+// supervisor (`stdio: ["inherit","inherit","inherit"]`) ran a server whose
+// output went nowhere and the terminal sat silent after "Starting…".
+console.log("\n== bun run spawn-stdio.ts (Bun.spawn stdio defaults, inherit, and fed stdin) ==");
+{
+  // A node child for the stderr half: the VM's own `sh` does not do `>&2` yet.
+  write("both.js", "process.stdout.write(process.argv[2] + '-OUT\\n'); process.stderr.write(process.argv[2] + '-ERR\\n');");
+  write("spawn-stdio.ts", [
+    "const out: string[] = [];",
+    "(async () => {",
+    "  const inh: any = Bun.spawn(['node', 'both.js', 'INHERITED'], { stdio: ['inherit', 'inherit', 'inherit'] });",
+    "  await inh.exited;",
+    "  out.push('inherit-stdout:' + typeof inh.stdout);",
+    "  const def: any = Bun.spawn(['node', 'both.js', 'DEFAULT']);",
+    "  out.push('default-stdin:' + typeof def.stdin);",
+    "  out.push('default-stderr:' + typeof def.stderr);",
+    "  out.push('default-stdout:' + (await new Response(def.stdout).text()).trim());",
+    "  await def.exited;",
+    "  const fed: any = Bun.spawn(['cat'], { stdin: new TextEncoder().encode('fed-bytes') });",
+    "  out.push('fed:' + (await new Response(fed.stdout).text()));",
+    "  out.push('fed-stdin:' + typeof fed.stdin);",
+    "  await fed.exited;",
+    "  const ign: any = Bun.spawn(['node', 'both.js', 'IGNORED'], { stdout: 'ignore', stderr: 'ignore' });",
+    "  await ign.exited;",
+    "  out.push('ignore-stdout:' + typeof ign.stdout);",
+    "  console.log('STDIORESULT:' + JSON.stringify(out));",
+    "  process.exit(0);",
+    "})();",
+  ].join("\n"));
+  const r = await kernel.start("bun", ["run", "spawn-stdio.ts"], { cwd: APP, env: ENV, capture: true });
+  const o = (r.stdout || "") + (r.stderr || "");
+  if (LIVE) console.log(o);
+  const m = o.match(/STDIORESULT:(\[.*\])/);
+  const got = m ? JSON.parse(m[1]) : [];
+  console.log("  ->", JSON.stringify(got));
+  if (!m && r.stderr) console.log("  stderr:", r.stderr.trim().slice(0, 800));
+  ok((r.stdout || "").includes("INHERITED-OUT") && (r.stderr || "").includes("INHERITED-ERR"), "stdio: ['inherit','inherit','inherit'] puts the child's output on the parent's own stdout and stderr");
+  ok(got.includes("inherit-stdout:undefined"), "…and an inherited stream is undefined on the Subprocess, as in Bun");
+  ok((r.stderr || "").includes("DEFAULT-ERR") && got.includes("default-stderr:undefined"), "with no options stderr is inherited, not piped");
+  ok(got.includes("default-stdout:DEFAULT-OUT") && !(r.stdout || "").replace(/STDIORESULT:.*/, "").includes("DEFAULT-OUT"), "…while stdout is piped and readable, and not also echoed to the parent");
+  ok(got.includes("default-stdin:undefined"), "…and stdin is ignored");
+  ok(got.includes("fed:fed-bytes") && got.includes("fed-stdin:undefined"), "bytes given as stdin are written to the child, which then has no writable stdin");
+  ok(!o.includes("IGNORED-OUT") && !o.includes("IGNORED-ERR") && got.includes("ignore-stdout:undefined"), "stdout/stderr 'ignore' drop the output and leave no stream");
+}
+
+// 12d3) An `.html` import is an HTMLBundle, and Bun.serve bundles it on request.
+// This is Hamur's dev shell: the runner imports index.html and routes it.
+console.log("\n== bun run html-serve.ts (HTML import + Bun.serve route) ==");
+{
+  write("web/index.html", '<!doctype html><html><head><script type="module" src="./main.ts"></script></head><body><h1>page</h1></body></html>');
+  write("web/main.ts", 'const n: number = 40 + 2; document.title = "built-" + n;');
+  write("html-serve.ts", [
+    "import page from './web/index.html';",
+    "(async () => {",
+    "  const out: string[] = [];",
+    "  out.push('kind:' + Object.prototype.toString.call(page));",
+    "  const server = Bun.serve({ port: 39181, development: true, routes: { '/': page }, fetch: () => new Response('nf', { status: 404 }) });",
+    "  const html = await (await fetch('http://localhost:39181/')).text();",
+    "  const src = /src=\"(\\/_bun\\/client\\/[^\"]+\\.js)\"/.exec(html);",
+    "  out.push('h1:' + html.includes('<h1>page</h1>'));",
+    "  out.push('src:' + !!src);",
+    "  if (src) {",
+    "    const res = await fetch('http://localhost:39181' + src[1]);",
+    "    const js = await res.text();",
+    "    out.push('js-type:' + res.headers.get('content-type'));",
+    "    out.push('js-built:' + (js.includes('built-') && !js.includes(': number')));",
+    "  }",
+    "  server.stop(true);",
+    "  console.log('HTMLRESULT:' + JSON.stringify(out));",
+    "  process.exit(0);",
+    "})();",
+  ].join("\n"));
+  const r = await kernel.start("bun", ["run", "html-serve.ts"], { cwd: APP, env: ENV, capture: true });
+  const o = (r.stdout || "") + (r.stderr || "");
+  if (LIVE) console.log(o);
+  const m = o.match(/HTMLRESULT:(\[.*\])/);
+  const got = m ? JSON.parse(m[1]) : [];
+  console.log("  ->", JSON.stringify(got));
+  if (!m && r.stderr) console.log("  stderr:", r.stderr.trim().slice(0, 800));
+  ok(got.includes("kind:[object HTMLBundle]"), "importing an .html file under bun gives an HTMLBundle");
+  ok(got.includes("h1:true") && got.includes("src:true"), "Bun.serve routes it: the page is served with its module script rewritten to a /_bun/client URL");
+  ok(got.some((s) => /^js-type:.*javascript/.test(s)) && got.includes("js-built:true"), "…and that URL serves the bundled, type-stripped script");
+}
+
 // 12e) Bun.spawn({ ipc }) — a real channel between two real processes.
 //
 // This one HAS to run here rather than in the offline tier: the whole subject is
@@ -1921,10 +2007,13 @@ console.log("\n== bun build: esm output, and the loud refusals, in-VM ==");
   const mout = (minified.stdout || "") + (minified.stderr || "");
   ok(minified.code === 1 && /minify/.test(mout) && /not implemented in the Vivari shim/.test(mout), "bun build --minify fails loudly, naming minify");
   ok(!kernel.exists(BUNDLE + "/min.js"), "…and writes nothing at all (no half-built artifact under the name you asked for)");
-  const split = await kernel.start("bun", ["build", "src2/lib.ts", "--splitting", "--outdir=d3"], { cwd: BUNDLE, env: bEnv, capture: true });
-  ok(split.code === 1 && /splitting/.test((split.stdout || "") + (split.stderr || "")), "…so does --splitting");
+  // --splitting with one entry and --sourcemap are honoured now (Hamur's dev
+  // server build uses both); real bun 1.3.14 writes d3/lib.js + d3/lib.js.map.
+  const split = await kernel.start("bun", ["build", "src2/lib.ts", "--splitting", "--outdir=d4"], { cwd: BUNDLE, env: bEnv, capture: true });
+  ok(split.code === 0 && kernel.exists(BUNDLE + "/d4/lib.js"), "bun build --splitting with one entry builds, as bun does");
   const smap = await kernel.start("bun", ["build", "src2/lib.ts", "--sourcemap", "--outdir=d3"], { cwd: BUNDLE, env: bEnv, capture: true });
-  ok(smap.code === 1 && /sourcemap/.test((smap.stdout || "") + (smap.stderr || "")), "…and --sourcemap");
+  const smapJs = kernel.exists(BUNDLE + "/d3/lib.js") ? String(kernel.readFile(BUNDLE + "/d3/lib.js")) : "";
+  ok(smap.code === 0 && kernel.exists(BUNDLE + "/d3/lib.js.map") && /\/\/# sourceMappingURL=lib\.js\.map/.test(smapJs), "…and --sourcemap writes a linked map next to the bundle");
 
   // No destination: Bun prints the bundle. Proves the artifact's .text() works in
   // a guest process and that stdout is the fallback rather than a silent no-op.
