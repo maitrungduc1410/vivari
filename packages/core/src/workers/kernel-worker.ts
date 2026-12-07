@@ -968,6 +968,12 @@ async function tryFetchShippedSnapshot(key: string, pm: string): Promise<boolean
       listed = true;
       if (await importShippedSnapshot(entry, key, pm, src.label)) return true;
     }
+    // A fetch was announced and none landed. The studio's progress panel moved to
+    // "restoring" on that announcement and only leaves it on a line ending
+    // "installing normally." (run-phase.ts isInstallFallbackLine), so say it once,
+    // after the last source, not per source: an embedder miss may still be
+    // followed by a prebuilt hit.
+    if (listed) post("log", { line: `  [depcache] no usable snapshot for ${pm} — installing normally.`, dim: true });
     return false;
   } finally {
     // Only once every source has had its turn, so a source that is slow to load

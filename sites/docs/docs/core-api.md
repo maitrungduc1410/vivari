@@ -7,21 +7,6 @@ title: Core API
 
 The framework-agnostic SDK. Everything below hangs off a booted `Vivari` instance.
 
-:::caution Upgrading from an earlier `0.0.x`
-The API was hardened on the way to 1.0. If you wrote against an earlier `0.0.x`, several things moved:
-
-| Before | Now |
-| --- | --- |
-| `import { previewUrl } from "@vivari/core"` | `vivari.previewUrl(port, pathAndQuery?)` — the module-level helper is gone; it couldn't know your preview mode |
-| `vivari.bridge` | [`vivari.internal`](#advanced-vivariinternal), and explicitly outside semver |
-| `catch (e) { if (e.message.includes("ENOENT")) }` | `catch (e) { if (e instanceof VivariError && e.code === "ENOENT") }` |
-| `const s = await fs.stat(p); if (s.exists)` | `await fs.exists(p)` — `stat()` now throws `ENOENT` and has no `exists` field |
-| `new VivariProcess(...)` | not constructible; `VivariProcess` and `FileSystemAPI` are type-only exports |
-| `VivariEventMap` mapping events to listener *functions* | events map to listener *argument tuples* |
-
-Also worth knowing: `server-ready` now fires **once**, after the port really answers; `fs.writeFile()` now rejects on failure instead of always resolving; and `fs.mkdir` / `fs.rm` now honour their options instead of ignoring them.
-:::
-
 ## `Vivari.boot(options?): Promise<Vivari>`
 
 Boots the kernel + workers + VFS and (unless disabled) registers the preview Service Worker.

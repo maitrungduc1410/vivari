@@ -43,8 +43,8 @@ const types = read("packages/core/src/types.ts");
 
 console.log("== the option reaches the kernel worker ==");
 ok(/depCache\?: boolean;/.test(types), "BootOptions declares depCache");
-ok(/bridge\.boot\([^)]*options\.depCache \?\? true\)/.test(vivari), "Vivari.boot passes options.depCache, on by default");
-ok(/boot\([^)]*depCache = true\)/.test(bridge) && /type: "init"[^}]*\bdepCache\b/.test(bridge), "KernelBridge.boot puts it on the init message");
+ok(/bridge\.boot\([^)]*options\.depCache \?\? true[,)]/.test(vivari), "Vivari.boot passes options.depCache, on by default");
+ok(/boot\([^)]*depCache = true[,)]/.test(bridge) && /type: "init"[^}]*\bdepCache\b/.test(bridge), "KernelBridge.boot puts it on the init message");
 ok(/depCacheOn = m\.depCache !== false;/.test(kw), "the kernel worker reads it off init, on unless explicitly false");
 
 console.log("== the kernel worker packs and restores nothing ==");

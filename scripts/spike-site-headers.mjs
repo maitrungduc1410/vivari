@@ -328,17 +328,23 @@ console.log("\n== 6. the progress panel stops saying 'restoring' when it isn't =
   // The lines are the kernel's real output, quoted from kernel-worker.ts. Every
   // give-up that follows a restore ANNOUNCEMENT must be recognised, or the label
   // narrates the wrong path for the length of a cold install.
+  // A source that fails logs its reason without the clause (another source may
+  // still be tried); the clause comes once, after the last source.
+  const msg = (line) => line.trim().replace("[depcache] ", "");
   const GIVE_UP = [
-    "  [depcache] prebuilt snapshot unavailable (HTTP 404) — installing normally.",
-    "  [depcache] prebuilt snapshot was not usable — installing normally.",
-    "  [depcache] prebuilt snapshot fetch failed (NetworkError) — installing normally.",
+    "  [depcache] no usable snapshot for npm — installing normally.",
     "  [depcache] snapshot restored nothing for npm — installing normally.",
   ];
-  const msg = (line) => line.trim().replace("[depcache] ", "");
+  for (const line of [
+    "  [depcache] embedder snapshot unavailable (HTTP 404).",
+    "  [depcache] prebuilt snapshot was not usable.",
+  ]) {
+    ok(!isInstallFallbackLine(line), `a per-source miss is not yet a give-up: "${msg(line)}"`);
+  }
   for (const line of GIVE_UP) {
     ok(isInstallFallbackLine(line), `give-up recognised: "${msg(line)}"`);
   }
-  // A fifth real give-up line, kept in its own list because it must NOT match —
+  // Another real give-up line, kept in its own list because it must NOT match —
   // and asserted rather than merely listed, since a fixture nobody checks is the
   // same gate-on-a-proxy shape this file exists to prevent.
   //
@@ -358,7 +364,7 @@ console.log("\n== 6. the progress panel stops saying 'restoring' when it isn't =
   // asserting against text nobody emits any more.
   const kw = read("packages/core/src/workers/kernel-worker.ts");
   ok(
-    (kw.match(/installing normally\./g) ?? []).length >= 4,
+    (kw.match(/installing normally\./g) ?? []).length >= 2,
     `kernel-worker.ts still emits "installing normally." (${(kw.match(/installing normally\./g) ?? []).length} sites)`,
   );
   // Pinned too, or the assertion above it passes for the wrong reason: a reworded
@@ -392,13 +398,13 @@ console.log("\n== 6. the progress panel stops saying 'restoring' when it isn't =
   );
   // Both announcements pinned to the producer, same as the give-up clause above:
   // a reword there would otherwise leave a matcher that quietly never fires.
-  for (const frag of ["fetching prebuilt node_modules", "restoring node_modules"]) {
+  for (const frag of ["fetching ${label} node_modules", "restoring node_modules"]) {
     ok(kw.includes(frag), `kernel-worker.ts still emits "${frag}"`);
   }
   // The give-up check runs FIRST in the controller, so an error message that
   // happened to contain "fetching" cannot be read as a fresh restore.
   ok(
-    isInstallFallbackLine("  [depcache] prebuilt snapshot fetch failed (aborted while fetching) — installing normally."),
+    isInstallFallbackLine("  [depcache] no usable snapshot for npm (aborted while fetching) — installing normally."),
     "a give-up whose error text contains 'fetching' is still a give-up",
   );
 

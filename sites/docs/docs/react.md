@@ -201,11 +201,3 @@ module.exports = {
 `Vivari` from `@vivari/react` is the **component**; the core class is re-exported as the type **`VivariInstance`**, the name a React consumer only meets in type position because the hooks construct it for you. To call `Vivari.boot()` yourself, import the class from `@vivari/core` — it is a peer dependency, so it is the same single copy.
 
 Every type on this surface is re-exported (`BootOptions`, `FileSystemTree`, `SpawnOptions`, `VivariProcess`, `DirEnt`, `Stats`, …), along with `isCrossOriginIsolated()`, `resetVfs()` and the `VivariError` / `VivariFsError` classes, so you never need a second import from `@vivari/core`.
-
-## Upgrading
-
-- **Boot options moved to the `boot` prop.** `<Vivari>` used to spread `BootOptions` at the top level; it now spreads iframe attributes instead, so `<Vivari compress={false}>` becomes `<Vivari boot={{ compress: false }}>`.
-- **`fallback` no longer covers failures.** It used to render for every non-preview state, which is what made an un-isolated page show "Booting…" forever with the actionable message discarded. Handle failures with `onError` or `renderError`.
-- **`useVivari()` instances are shared.** Two components that each call it now share one kernel instead of booting two, and teardown waits for the last consumer. Pass distinct `instanceKey`s for the old behaviour.
-- **`VivariStatus` gained `"idle"` and `"unsupported"`,** and moved from `./Vivari` to `./useVivari`. Exhaustive `switch`es need the new arms. The first render is now `"idle"`, not `"booting"`.
-- **`@vivari/core` is a peer dependency.** Add it to your own `package.json`.
