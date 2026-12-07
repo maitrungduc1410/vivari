@@ -158,6 +158,10 @@ const SPIKES = [
   // Web Lock, replaced through a staged copy, and read under the same lock at boot.
   // Same in-memory OPFS as above (scripts/lib/fake-opfs.mjs), no kernel, no Wasm.
   { name: "opfs-multitab", file: "spike-opfs-multitab.mjs", net: false, timeout: 60000 },
+  // The dep cache's index (vv-depcache/__index__) is shared by every tab too: each
+  // change re-reads it and writes it back under a Web Lock, so two tabs installing
+  // at once keep each other's snapshots. Shipped createDepCache, no kernel, no Wasm.
+  { name: "depcache-multitab", file: "spike-depcache-multitab.mjs", net: false, timeout: 60000 },
   // A restored tree keeps the permission bits the manifest recorded. Recreating a
   // file through writeFile gives the create-time default (0o644), so a mode the user
   // changed was dropped on reload — invisible while nothing read the field, and a
@@ -608,6 +612,9 @@ const SPIKES = [
   // happened" reports shipped between them. `net` for the vendored interpreter,
   // which is also why it is the one spike that boots Pyodide from Node.
   { name: "notebook-transport", file: "spike-notebook-transport.mjs", net: true, vendor: VENDORS.pyodide, timeout: 600000 },
+  // Ctrl-C at an idle `>>>`: the real runtime + Pyodide against a scripted
+  // OP_READ_STDIN that models Kernel#signal's EINTR. The kernel half is in `signals`.
+  { name: "python-repl-interrupt", file: "spike-python-repl-interrupt.mjs", net: true, vendor: VENDORS.pyodide, timeout: 180000 },
   // --- crypto-driven libraries (need `npm run build:crypto:node`) -------------
   // jsonwebtoken/jws: HS256/384/512 through the Wasm createHmac + the symmetric
   // KeyObject shim, and the RS256/PS256 asymmetric path through createSign/

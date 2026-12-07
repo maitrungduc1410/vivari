@@ -2280,6 +2280,18 @@ export class Kernel {
     this.postToProc(pid, { type: "signal", signal: sig });
     proc.sigUnhandled = sig;
 
+    // A caught signal interrupts a blocking read, as read(2) returns EINTR when a
+    // handler runs. A process parked in OP_READ_STDIN cannot run its handler at
+    // all, so without this a Python REPL at an idle prompt would have to choose
+    // between being killed by Ctrl-C (no handler) and ignoring it (a handler
+    // nothing can reach). After postSignal, so the reader already sees the
+    // interrupt byte when it wakes. A reader that only wanted to be told about it
+    // reads again; the kernel queues anything typed in between.
+    if (proc.stdinWaiting) {
+      proc.stdinWaiting = false;
+      this.respondErr(proc, "EINTR");
+    }
+
     if (proc.graceTimer == null) {
       proc.gracePending = sig;
       const timer = setTimeout(() => {

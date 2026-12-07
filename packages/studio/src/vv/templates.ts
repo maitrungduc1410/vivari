@@ -7711,11 +7711,13 @@ button { padding: .6rem 1.2rem; border-radius: 8px; border: 1px solid #00dc82; b
 //
 // `hamur dev` is Bun's full-stack dev server underneath: an HTML import served
 // by `Bun.serve` with bunfig `[serve.static]` plugins (bun-html.js), and
-// `Bun.build({ splitting, sourcemap })` for the SSR worker. HMR is not
-// implemented, so an edit shows on the next request or reload, and the shim
-// says so once in the terminal. scripts/spike-hamur.mjs runs this template's
-// own install and dev command, renders a page, loads the client shell and
-// checks that an edit is picked up.
+// `Bun.build({ splitting, sourcemap })` for the SSR worker. An edit to a page is
+// hot-updated over Bun's /_bun/hmr socket (bun-hmr.js). That needs Hamur's client
+// router running, and the router matches routes against the page's own path, so
+// the template keeps the /preview/3000/ prefix and sets app.baseURL to it
+// (mode C rewrites it to "/"). scripts/spike-hamur.mjs runs this template's own
+// install and dev command, renders a page, loads the client shell and checks
+// that an edit is picked up.
 function hamurTemplate(): TemplateDef {
   return {
     manifest: {
@@ -7729,8 +7731,9 @@ function hamurTemplate(): TemplateDef {
       port: 3000,
       openPath: "/",
       entry: "app/pages/index.ts",
-      hmr: false,
+      hmr: true,
       reload: false,
+      keepPreviewPrefix: true,
       install: "bun install",
       dev: "bun run dev",
     },
@@ -7764,7 +7767,10 @@ function hamurTemplate(): TemplateDef {
       "hamur.config.ts": `import { defineConfig } from "hamur"
 import devtools from "@hamur/devtools"
 
-export default defineConfig({ framework: "html", modules: [devtools] })
+// The Vivari preview serves the app under /preview/3000/. Hamur's client router
+// matches routes against the page's own path, so without this base it finds no
+// route, never starts, and an edit has no running page module to hot-update.
+export default defineConfig({ framework: "html", app: { baseURL: "/preview/3000/" }, modules: [devtools] })
 `,
       "tsconfig.json": `{
   "extends": "./.hamur/tsconfig.json",

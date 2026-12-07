@@ -84,6 +84,7 @@
 
 import { transpileTypeScript } from "../typescript-transform.js";
 import { transpileEsm, transpileEsmLive, esmBindingImportSpecs, rewriteCjsDynamicImport } from "../esm.js";
+import { HMR_RUNTIME } from "./bun-hmr.js";
 import { parse as lexModule } from "../node/vendor/es-module-lexer.js";
 import { wyhash } from "./bun-hash.js";
 
@@ -106,6 +107,14 @@ export const LOADER_BY_EXT = {
 };
 
 // Bun's default entry naming template.
+// An option key only the HTML page server passes (see ./bun-html.js): build the
+// bundle for hot module replacement. Every ES module gets live bindings, each
+// factory gets `__vv_hot` (what `import.meta.hot` is defined to), the bundle
+// carries the HMR runtime, and the entry artifact carries the module
+// definitions under this key so the server can diff two builds. A symbol, so it
+// is not an option a user can pass by accident.
+export const HMR_BUILD = Symbol.for("vivari.bun.build.hmr");
+
 export const DEFAULT_ENTRY_NAMING = "[dir]/[name].[ext]";
 
 const TARGETS = ["browser", "bun", "node"];
@@ -327,6 +336,7 @@ export function normalizeBuildOptions(options, host) {
     config: {
       entries, entrySpecs, outdir, target, format, entryNaming, assetNaming, root, external, define, banner, footer, plugins,
       sourcemap, metafile: opts.metafile === true, throw: shouldThrow, splitting: !!opts.splitting,
+      hmr: opts[HMR_BUILD] === true,
     },
     warnings,
   };
@@ -887,10 +897,24 @@ export async function bundleEntry({ entry, entrySpec, config, host, hooks }) {
   if (!entryRecord || logs.some((l) => l.level === "error")) return { logs, externals: [...externals] };
 
   markCycleBackEdges(entryRecord, modules, config);
+  // Under HMR a module is re-run into its old exports object, and an importer
+  // only sees the new exports if it reads them when used. So every ES module is
+  // compiled the way a cycle's back edge is.
+  if (config.hmr) {
+    for (const m of modules.values()) {
+      if (m.live || m.preEsm == null) continue;
+      const code = transpileEsmLive(m.preEsm, m.id);
+      if (code != null) {
+        m.code = scanAndDefine(code, config.define).code;
+        m.live = true;
+      }
+    }
+  }
   const emitted = emitBundle({ entryRecord, order, externals: [...externals], config, logs, path });
   return {
     code: emitted && emitted.code,
     moduleLines: emitted && emitted.moduleLines,
+    defs: emitted && emitted.defs,
     order,
     entryRecord,
     css,
@@ -1010,21 +1034,27 @@ function emitBundle({ entryRecord, order, externals, config, logs, path }) {
     parts.push("var __vv_externals = {};");
   }
 
-  parts.push(RUNTIME_PRELUDE);
+  if (config.hmr) {
+    parts.push(HMR_PRELUDE);
+    parts.push(`var __vv_hmr = ${HMR_RUNTIME}(__vv_defs, __vv_cache, __vv_load, ${JSON.stringify(entryRecord.id)});`);
+  } else {
+    parts.push(RUNTIME_PRELUDE);
+  }
+  const defs = [];
 
   // Definitions in dependency order (post-order from the walk), which is not
   // load-bearing — the registry is lazy — but keeps a diff readable.
   for (const m of order) {
     const deps = {};
     for (const [spec, id] of m.deps) deps[spec] = id;
-    const params = m.kind === "esm" ? "__oc_exports, __oc_require, __oc_module" : "exports, require, module, __filename, __dirname";
+    let params = m.kind === "esm" ? "__oc_exports, __oc_require, __oc_module" : "exports, require, module, __filename, __dirname";
+    if (config.hmr) params += m.kind === "esm" ? ", __vv_f, __vv_d, __vv_hot" : ", __vv_hot";
     // The module's own lines start one line into this part; remembered so the
     // source map can point each output line back at the line it came from.
     const head = `__vv_def(${JSON.stringify(m.id)}, ${JSON.stringify(deps)}, ${JSON.stringify(m.file)}, ${JSON.stringify(m.dir)}, `;
-    parts.push({
-      module: m,
-      text: m.live ? head + sloppyFactory(params, m.code) + ");" : head + `function (${params}) {\n` + m.code + `\n});`,
-    });
+    const text = m.live ? head + sloppyFactory(params, m.code) + ");" : head + `function (${params}) {\n` + m.code + `\n});`;
+    parts.push({ module: m, text });
+    if (config.hmr) defs.push({ id: m.id, file: m.file, text });
   }
 
   if (config.format === "iife") {
@@ -1052,7 +1082,7 @@ function emitBundle({ entryRecord, order, externals, config, logs, path }) {
   let body = texts.join("\n");
   if (config.format === "iife") body = `(function () {\n${body}\n})();\n`;
   else body += "\n";
-  return { code: body, moduleLines };
+  return { code: body, moduleLines, defs: config.hmr ? defs : null };
 }
 
 const countLines = (text) => {
@@ -1142,6 +1172,39 @@ function __vv_req(id) {
   def.fn.call(mod.exports, mod.exports, req, mod, def.file, def.dir);
   mod.loaded = true;
   return mod.exports;
+}`;
+
+// The same registry for a bundle built for HMR: a module can be loaded again,
+// optionally into an exports object it had before (which is how its importers
+// see the new exports), and its factory gets its import.meta.hot. `__vv_hmr` is
+// the runtime from ./bun-hmr.js, assigned right after this.
+const HMR_PRELUDE = `var __vv_defs = Object.create(null);
+var __vv_cache = Object.create(null);
+function __vv_def(id, deps, file, dir, fn) { __vv_defs[id] = { deps: deps, file: file, dir: dir, fn: fn }; }
+function __vv_ext(spec) {
+  if (Object.prototype.hasOwnProperty.call(__vv_externals, spec)) return __vv_externals[spec];
+  throw new Error("Vivari bundle: require(" + JSON.stringify(spec) + ") is neither bundled nor external. Bun.build resolves STATIC string specifiers only, so a computed require()/import() is left in the output and fails here.");
+}
+function __vv_load(id, reuse) {
+  var def = __vv_defs[id];
+  if (!def) return __vv_ext(id);
+  var mod = __vv_cache[id] = { id: id, exports: reuse || {}, loaded: false };
+  var req = function (spec) {
+    var to = def.deps[spec];
+    return to === undefined ? __vv_ext(spec) : __vv_req(to);
+  };
+  req.resolve = function (spec) {
+    var to = def.deps[spec];
+    if (to === undefined) throw new Error("Vivari bundle: require.resolve(" + JSON.stringify(spec) + ") - not bundled.");
+    return to;
+  };
+  def.fn.call(mod.exports, mod.exports, req, mod, def.file, def.dir, __vv_hmr.hot(id));
+  mod.loaded = true;
+  return mod.exports;
+}
+function __vv_req(id) {
+  var hit = __vv_cache[id];
+  return hit ? hit.exports : __vv_load(id);
 }`;
 
 
@@ -1593,6 +1656,7 @@ export function createBunBuild({ lazy, process, warn, resolveFrom }) {
       if (config.outdir && !write(path.join(config.outdir, outPath), code)) continue;
       if (mapArtifact && config.outdir && !write(path.join(config.outdir, outPath + ".map"), mapArtifact._text)) continue;
       const entryArtifact = new BuildArtifact({ path: artifactPath, text: code, kind: "entry-point", loader: "js", hash, sourcemap: mapArtifact });
+      if (config.hmr) entryArtifact[HMR_BUILD] = { entry: result.entryRecord.id, defs: result.defs };
       outputs.push(entryArtifact);
       if (mapArtifact) outputs.push(mapArtifact);
 

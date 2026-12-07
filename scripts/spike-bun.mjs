@@ -1406,7 +1406,7 @@ console.log("\n== bun run html-serve.ts (HTML import + Bun.serve route) ==");
     "(async () => {",
     "  const out: string[] = [];",
     "  out.push('kind:' + Object.prototype.toString.call(page));",
-    "  const server = Bun.serve({ port: 39181, development: true, routes: { '/': page }, fetch: () => new Response('nf', { status: 404 }) });",
+    "  const server = Bun.serve({ port: 39181, idleTimeout: 1, development: true, routes: { '/': page }, fetch: () => new Response('nf', { status: 404 }) });",
     "  const html = await (await fetch('http://localhost:39181/')).text();",
     "  const src = /src=\"(\\/_bun\\/client\\/[^\"]+\\.js)\"/.exec(html);",
     "  out.push('h1:' + html.includes('<h1>page</h1>'));",
@@ -1418,17 +1418,36 @@ console.log("\n== bun run html-serve.ts (HTML import + Bun.serve route) ==");
     "    out.push('js-built:' + (js.includes('built-') && !js.includes(': number')));",
     "    out.push('live-client:' + js.includes('/_bun/hmr'));",
     "  }",
-    // Live reload: a page's socket on /_bun/hmr hears about an edit to a file the
-    // page was built from. A second edit after the first reload message would be
-    // the same path again, so one is enough.
-    "  const msg = await new Promise<string>((resolve) => {",
-    "    const ws = new WebSocket('ws://localhost:39181/_bun/hmr');",
-    "    const t = setTimeout(() => resolve('timeout'), 5000);",
-    "    ws.onopen = () => { fs.writeFileSync('web/main.ts', 'document.title = \\'edited\\';'); };",
-    "    ws.onmessage = (e: any) => { clearTimeout(t); ws.close(); resolve(String(e.data)); };",
-    "    ws.onerror = () => { clearTimeout(t); resolve('error'); };",
-    "  });",
-    "  out.push('hmr-msg:' + msg);",
+    // HMR: a page's socket on /_bun/hmr hears about an edit to a file the page was
+    // built from, as an update whose chunk holds the new definition. Whether the
+    // page then swaps or reloads is the page runtime's call, which the offline
+    // tier drives; this is the server half over the kernel's real sockets.
+    // The server runs with idleTimeout: 1 and the socket sits idle past it before
+    // each edit. A page's HMR socket is quiet between edits, so the HTTP idle
+    // timer must not apply to it, and must not come back after the first update
+    // is written (a cleared Timeout that refresh() re-armed did exactly that).
+    "  const ws = new WebSocket('ws://localhost:39181/_bun/hmr');",
+    "  const updates: any[] = []; let closed = false; let waiter: any = null;",
+    "  ws.onmessage = (e: any) => { let m: any = {}; try { m = JSON.parse(String(e.data)); } catch {} if (m.type === 'update') { updates.push(m); if (waiter) waiter(); } };",
+    "  ws.onclose = () => { closed = true; if (waiter) waiter(); };",
+    "  await new Promise((r) => { ws.onopen = r; setTimeout(r, 3000); });",
+    "  const edit = async (text: string) => {",
+    "    await new Promise((r) => setTimeout(r, 1500));",
+    "    const n = updates.length;",
+    "    fs.writeFileSync('web/main.ts', 'document.title = \\'' + text + '\\';');",
+    "    await new Promise<void>((r) => { waiter = r; setTimeout(r, 5000); });",
+    "    waiter = null;",
+    "    return updates.length > n ? updates[updates.length - 1] : { type: closed ? 'closed' : 'timeout' };",
+    "  };",
+    "  const hm = await edit('edited');",
+    "  out.push('hmr-msg:' + hm.type + ':' + (hm.files || []).join());",
+    "  if (hm.url) out.push('chunk:' + (await (await fetch('http://localhost:39181' + hm.url)).text()).includes('edited'));",
+    // Under keepPreviewPrefix the Service Worker leaves /preview/<port> on the
+    // chunk URL the page's client builds, so the server answers it too.
+    "  if (hm.url) out.push('chunk-prefixed:' + (await fetch('http://localhost:39181/preview/39181' + hm.url)).status);",
+    "  const hm2 = await edit('edited-again');",
+    "  out.push('hmr-msg2:' + hm2.type);",
+    "  ws.close();",
     "  const after = await (await fetch('http://localhost:39181/')).text();",
     "  const src2 = /src=\"(\\/_bun\\/client\\/[^\"]+\\.js)\"/.exec(after);",
     "  if (src2) out.push('rebuilt:' + (await (await fetch('http://localhost:39181' + src2[1])).text()).includes('edited'));",
@@ -1447,8 +1466,11 @@ console.log("\n== bun run html-serve.ts (HTML import + Bun.serve route) ==");
   ok(got.includes("kind:[object HTMLBundle]"), "importing an .html file under bun gives an HTMLBundle");
   ok(got.includes("h1:true") && got.includes("src:true"), "Bun.serve routes it: the page is served with its module script rewritten to a /_bun/client URL");
   ok(got.some((s) => /^js-type:.*javascript/.test(s)) && got.includes("js-built:true"), "…and that URL serves the bundled, type-stripped script");
-  ok(got.includes("live-client:true"), "the dev client bundle carries the live-reload client, which connects to /_bun/hmr");
-  ok(got.includes('hmr-msg:{"type":"reload"}'), "editing a file the page imports sends {type:'reload'} on /_bun/hmr");
+  ok(got.includes("live-client:true"), "the dev client bundle carries the HMR client, which connects to /_bun/hmr");
+  ok(got.includes("hmr-msg:update:web/main.ts"), "editing a file the page imports sends an update naming it on /_bun/hmr");
+  ok(got.includes("chunk:true"), "…and the update chunk it names is served, holding the edited module");
+  ok(got.includes("chunk-prefixed:200"), "…also under a /preview/<port> prefix, which a keepPreviewPrefix template's page asks for");
+  ok(got.includes("hmr-msg2:update"), "the HMR socket outlives the HTTP idleTimeout, before the first update and after it");
   ok(got.includes("rebuilt:true"), "…and the next request for the page serves the edited script");
 }
 

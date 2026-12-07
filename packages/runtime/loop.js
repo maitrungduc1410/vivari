@@ -291,6 +291,12 @@ export function createEventLoop({ isAlive, doNet, doChildren, doThreads, doWatch
       return this._ref;
     }
     refresh() {
+      // Node's clearTimeout leaves a timer that refresh() cannot bring back (its
+      // _idleTimeout is -1, so insertGuarded skips it); one that merely fired
+      // re-arms. net.js keeps a socket's cleared idle timer and refreshes it on
+      // every write, so re-arming here turned setTimeout(0) into a no-op: the old
+      // idle timeout came back on the next write and closed the socket.
+      if (this._cleared) return this;
       this._due = now() + this._delay;
       timers.set(this._id, this);
       wake();
@@ -307,6 +313,8 @@ export function createEventLoop({ isAlive, doNet, doChildren, doThreads, doWatch
   const clearTimer = (t) => {
     if (t == null) return;
     const id = typeof t === "object" ? t._id : t;
+    const item = typeof t === "object" ? t : timers.get(id);
+    if (item) item._cleared = true;
     timers.delete(id);
   };
 

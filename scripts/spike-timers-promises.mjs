@@ -145,6 +145,23 @@ timers.clearImmediate(im);
 setTimeout(() => console.log('OUT ' + seen.join(' | ')), 40);
 `,
   },
+  {
+    // net.js keeps a socket's idle Timeout after setTimeout(0) clears it and
+    // calls refresh() on it at every write. A cleared timer that refresh()
+    // brought back turned setTimeout(0) into a no-op one write later, which is
+    // how a Bun dev server's HMR socket was closed after its first update.
+    name: "refresh() does not bring back a cleared timer, and re-arms one that fired",
+    src: `const seen = [];
+const a = setTimeout(() => seen.push('cleared-fired'), 5);
+clearTimeout(a);
+a.refresh();
+const b = setTimeout(() => {
+  seen.push('fired-once');
+  if (seen.filter((x) => x === 'fired-once').length === 1) b.refresh();
+}, 5);
+setTimeout(() => console.log('OUT ' + seen.join(' | ')), 60);
+`,
+  },
 ];
 
 SCENARIOS.push({

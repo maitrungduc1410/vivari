@@ -81,17 +81,25 @@ if (!h.listening.has(PORT)) {
   done();
 }
 
-console.log("\n== 3. GET / ==");
+// The template keeps the preview prefix and sets Hamur's app.baseURL to it, so
+// the page lives at /preview/<port>/, where the Service Worker hands it over
+// unchanged. Hamur's client router matches routes against that path: under any
+// other base it finds no route, never starts, and an edit has no running page
+// module to hot-update.
+const BASE = `/preview/${PORT}/`;
+ok(t.manifest.keepPreviewPrefix === true && t.files["hamur.config.ts"].includes(`baseURL: "${BASE}"`), `the template keeps the preview prefix and sets app.baseURL to ${BASE}`);
+
+console.log(`\n== 3. GET ${BASE} ==`);
 const get = async (u) => {
   const r = await k.handleHttpRequest(PORT, { port: PORT, method: "GET", url: u, headers: { host: "127.0.0.1:" + PORT }, body: "" });
   return { status: r.status, body: typeof r.body === "string" ? r.body : Buffer.from(r.body || []).toString() };
 };
 let page = { status: 0, body: "" };
 for (let i = 0; i < 120 && page.status !== 200; i++) {
-  page = await get("/");
+  page = await get(BASE);
   if (page.status !== 200) await new Promise((r) => setTimeout(r, 1000));
 }
-ok(page.status === 200 && page.body.includes("Hamur on Vivari"), "GET / renders the page", page.status);
+ok(page.status === 200 && page.body.includes("Hamur on Vivari"), `GET ${BASE} renders the page`, page.status);
 
 console.log("\n== 4. the client shell ==");
 const shell = await get("/_hamur/shell");
@@ -110,9 +118,9 @@ k.writeFile(pageFile, String(k.readFile(pageFile)).replace("Hamur on Vivari", "H
 let edited = { status: 0, body: "" };
 for (let i = 0; i < 60 && !edited.body.includes("Hamur edited in Vivari"); i++) {
   await new Promise((r) => setTimeout(r, 1000));
-  edited = await get("/");
+  edited = await get(BASE);
 }
-ok(edited.body.includes("Hamur edited in Vivari"), "editing app/pages/index.ts shows on the next GET /", edited.status);
+ok(edited.body.includes("Hamur edited in Vivari"), `editing app/pages/index.ts shows on the next GET ${BASE}`, edited.status);
 
 // Hamur answers its dev data routes (/_hamur/logs, the devtools) only to a local
 // request: a loopback peer read through server.requestIP, a loopback Host and no

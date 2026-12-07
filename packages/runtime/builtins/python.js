@@ -1026,7 +1026,17 @@ export function makeLineReader(read, echo) {
         buf = buf.slice(nl + 1);
         return line;
       }
-      const chunk = readChunk();
+      let chunk;
+      try {
+        chunk = readChunk();
+      } catch (e) {
+        // A signal interrupted the read (the kernel answers a parked reader with
+        // EINTR, see Kernel#signal). Ctrl-C at a prompt throws away the line being
+        // typed, as a terminal's line discipline does; buf holds nothing else
+        // here, since a complete line would have been returned above.
+        if (e && e.code === "EINTR") buf = "";
+        throw e;
+      }
       if (chunk == null) {
         if (buf.length) {
           const line = buf;
@@ -3539,8 +3549,16 @@ json.dumps({
         let more = false;
         let ended = false;
         const prompt = () => process.stdout.write(more ? "... " : ">>> ");
+        // Ctrl-C is caught for the whole session, idle prompt included. While a
+        // statement runs CPython takes it from the interrupt byte; at the prompt
+        // the process is parked in the blocking stdin read, which the kernel ends
+        // with EINTR for a caught signal, and step() below turns that into what
+        // CPython prints. Unarmed at the prompt, Ctrl-C killed the interpreter
+        // and every name defined in it.
+        const sessionArm = armInterrupts();
         const finish = (codeVal) => {
           ended = true;
+          disarmInterrupts(sessionArm);
           try {
             console_.destroy && console_.destroy();
           } catch {
@@ -3628,8 +3646,41 @@ json.dumps({
 
         // One statement per macrotask rather than a `while` loop, so timers and
         // the process's own exit path get their turn between lines.
+        // Ctrl-C with no statement running: name it, drop any half-typed block,
+        // fresh top-level prompt. CPython prints the newline first, because the
+        // cursor is still on the line being typed.
+        const interruptedAtPrompt = () => {
+          if (interrupt) interrupt[0] = 0;
+          try {
+            console_.resetbuffer();
+          } catch {
+            /* ignore */
+          }
+          more = false;
+          process.stderr.write("\nKeyboardInterrupt\n");
+          signalHandled("SIGINT");
+          prompt();
+          setTimeout(step, 0);
+        };
         const step = () => {
-          const line = readLine();
+          // A Ctrl-C that landed between two reads (while this loop was printing
+          // the last result) set the byte without finding a parked reader. Taken
+          // here, it is an interrupt at the prompt; left alone, it would raise
+          // inside whatever the user types next.
+          if (interrupt && interrupt[0]) {
+            interruptedAtPrompt();
+            return;
+          }
+          let line;
+          try {
+            line = readLine();
+          } catch (e) {
+            if (!e || e.code !== "EINTR") throw e;
+            // Another caught signal: read again, as a restarted read(2) would.
+            if (interrupt && interrupt[0]) interruptedAtPrompt();
+            else setTimeout(step, 0);
+            return;
+          }
           if (line === null) {
             process.stdout.write("\n");
             finish(0);

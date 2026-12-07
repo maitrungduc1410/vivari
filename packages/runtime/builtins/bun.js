@@ -541,7 +541,12 @@ export function createBunRuntime({ process, Buffer, require, makeCwdRequire, res
         const pathname = new URL(request.url).pathname;
         // A file an HTML route's page references (/_bun/client/…, /chunk-…).
         if (htmlPages) {
-          const asset = htmlPages.asset(pathname);
+          // The page's HMR client asks for an update chunk under the
+          // /preview/<port> prefix the page was served from. The Service
+          // Worker strips it unless the template keeps it (keepPreviewPrefix,
+          // which Hamur needs for its client router), so accept both.
+          const asset = htmlPages.asset(pathname) ||
+            htmlPages.asset(pathname.replace(/^\/preview\/\d+(?=\/_bun\/)/, ""));
           if (asset) return asset;
         }
         // `static` is checked before `routes`, on an exact pathname only, which
@@ -987,7 +992,7 @@ export function createBunRuntime({ process, Buffer, require, makeCwdRequire, res
     };
     if (config.id !== undefined) inst.id = config.id;
 
-    // The live-reload socket of an HTML route's page (see ./bun-html.js). Taken
+    // The HMR socket of an HTML route's page (see ./bun-html.js). Taken
     // before the app's own upgrade handling, as Bun's dev server owns this path.
     const liveReloadUpgrade = (req, socket) => {
       if (!(htmlMode.development && htmlMode.hmr) || !routes) return false;
@@ -1001,6 +1006,11 @@ export function createBunRuntime({ process, Buffer, require, makeCwdRequire, res
       const key = String(req.headers["sec-websocket-key"]).trim();
       const accept = lazy("crypto").createHash("sha1").update(key + WS_GUID).digest("base64");
       try { socket.write(buildHandshakeResponse(accept, null, [])); } catch { return true; }
+      // The socket was armed with the HTTP idleTimeout when it connected. A
+      // page's HMR socket carries nothing between edits, so left armed it is
+      // closed ten seconds after the page loads and every later edit reaches
+      // no page at all. Bun's dev server keeps it open.
+      try { socket.setTimeout(0); } catch {}
       pagesFor().addClient(socket);
       return true;
     };
@@ -1402,7 +1412,7 @@ export function createBunRuntime({ process, Buffer, require, makeCwdRequire, res
     // ./bun-unsupported.js.
     assertNoPty("Bun.spawn()", opts);
     requireCommand("Bun.spawn()", cmd);
-    requireExecutable("Bun.spawn()", cmd[0]);
+    requireExecutable("Bun.spawn()", cmd[0], opts);
     const [file, ...args] = cmd;
     // The channel is opened BEFORE the spawn, because the child dials it while it
     // boots: the listener has to already be in the kernel's pipe table.
@@ -1560,7 +1570,7 @@ export function createBunRuntime({ process, Buffer, require, makeCwdRequire, res
     requireCommand("Bun.spawnSync()", cmd);
     // Same sentence and the same ENOENT as the async spawn — verified against the
     // binary, which throws from both.
-    requireExecutable("Bun.spawnSync()", cmd[0]);
+    requireExecutable("Bun.spawnSync()", cmd[0], opts);
     const [file, ...args] = cmd;
     const r = cp.spawnSync(file, args, { cwd: opts.cwd || process.cwd(), env: opts.env || process.env });
     return {
@@ -1580,18 +1590,29 @@ export function createBunRuntime({ process, Buffer, require, makeCwdRequire, res
   // name took down the program that typed it, with a stack pointing into the
   // runtime. Real Bun throws from `Bun.spawn` synchronously, so the fix and the
   // fidelity are the same change. The message and the ENOENT code are the binary's.
-  function requireExecutable(api, cmd) {
+  // Real Bun throws from spawn()/spawnSync() itself, in two shapes (measured on
+  // bun 1.3.14): a bare name is a PATH lookup, `Executable not found in $PATH:
+  // "x"`; a path is the posix_spawn failure, `ENOENT: no such file or directory,
+  // posix_spawn './x'`, with `syscall`. Both carry code ENOENT, errno -2 and the
+  // path as given. The lookup uses the child's PATH and cwd, not the caller's.
+  function requireExecutable(api, cmd, opts) {
     const file = String(cmd);
     const fs = lazy("fs");
-    // A path (not a bare name) is not a PATH lookup: check it where it points.
+    const path = lazy("path");
+    const env = (opts && opts.env) || process.env;
+    let e;
     if (file.includes("/")) {
-      try { if (fs.statSync(file).isFile()) return; } catch {}
-    } else if (bunWhich(file)) {
-      return;
+      const abs = path.resolve((opts && opts.cwd) || process.cwd(), file);
+      try { if (fs.statSync(abs).isFile()) return; } catch {}
+      e = new Error("ENOENT: no such file or directory, posix_spawn '" + file + "'");
+      e.syscall = "posix_spawn";
+    } else {
+      if (bunWhich(file, { PATH: env.PATH })) return;
+      e = new Error('Executable not found in $PATH: "' + file + '"');
     }
-    const e = new Error('Executable not found in $PATH: "' + file + '"');
     e.code = "ENOENT";
-    e.syscall = api;
+    e.errno = -2;
+    e.path = file;
     throw e;
   }
 

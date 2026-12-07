@@ -213,7 +213,8 @@ export const OP_PIPE_CLOSE_SERVER = 33;
 // OP_FETCH: the caller parks on Atomics.wait and the kernel wakes it when a
 // chunk arrives — from a terminal's keystrokes, or from a parent writing to a
 // child's stdin.
-//   OP_READ_STDIN  field0 = JSON {} -> OK raw bytes, or OK EMPTY for end of input
+//   OP_READ_STDIN  field0 = JSON {} -> OK raw bytes, or OK EMPTY for end of input,
+//                  or ERR EINTR when a caught signal arrives while parked
 //
 // WHY THIS EXISTS WHEN STDIN ALREADY WORKS. Everywhere else stdin is a flowing
 // stream: the kernel postMessages chunks in and the runtime delivers them on a

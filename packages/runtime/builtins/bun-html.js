@@ -16,41 +16,49 @@
 //
 // both moved into <head>, with the original tags removed.
 //
-// Live reload, not module replacement. Bun's dev server pushes updated modules
-// over a WebSocket at /_bun/hmr and `import.meta.hot` is live in the page. Here
-// the same socket carries one message: when a file a page was built from
-// changes, every connected page reloads, and the reload rebuilds the page.
-// `import.meta.hot` stays `undefined`, which is what Bun's own production bundle
-// gives code that guards it, so state in the page is lost on each edit. That gap
-// is said once per process. The client half is LIVE_RELOAD_CLIENT, prepended to
-// each dev client bundle rather than injected as its own tag, because Hamur
-// copies the page's tags into its own shell and an extra inline script would
-// not come along.
+// Hot module replacement. Bun's dev server pushes changed modules over a
+// WebSocket at /_bun/hmr and `import.meta.hot` is live in the page; so is it
+// here. A page built in hmr mode is a bundle carrying the HMR runtime
+// (./bun-hmr.js). When a file it was built from changes, the page is rebuilt
+// right away, the new module definitions are diffed against the old ones, and
+// the open page is sent the URL of an update chunk holding only the changed
+// ones. The runtime walks up from each changed module to the nearest
+// import.meta.hot.accept(); if there is none, the page reloads, which is also
+// what Bun does. An edited stylesheet is swapped in place, an edited HTML file
+// reloads, and a build error is printed in the page's console without touching
+// it. React Fast Refresh is NOT done: Bun swaps components without an accept()
+// call, and here such an edit reloads the page. That gap is said once per
+// process. The client half is hmrClientLine(), prepended to each dev client
+// bundle rather than injected as its own tag, because Hamur copies the page's
+// tags into its own shell and an extra inline script would not come along.
 //
 // The bundling itself is Bun.build (./bun-build.js), so the output is that
 // bundler's: it runs and computes the same thing, and it is not byte-identical to
 // Bun's.
 
-import { contentHash } from "./bun-build.js";
+import { contentHash, HMR_BUILD } from "./bun-build.js";
+import { hmrClientLine, updateChunk } from "./bun-hmr.js";
 
 export const HMR_PATH = "/_bun/hmr";
 
 // Prepended to every development client bundle, on the bundle's first line so
 // the inline source map's line numbers stay right. Guarded so a page with two
-// client scripts opens one socket. The URL is root-relative on purpose: under
-// the preview a prefix-less WebSocket URL is tunnelled to the page's own port.
-export const LIVE_RELOAD_CLIENT =
-  "(()=>{if(typeof WebSocket!=='function'||typeof location==='undefined'||globalThis.__vvBunLiveReload)return;" +
-  "globalThis.__vvBunLiveReload=1;" +
-  "const ws=new WebSocket((location.protocol==='https:'?'wss:':'ws:')+'//'+location.host+'" + HMR_PATH + "');" +
-  "ws.onmessage=(e)=>{try{if(JSON.parse(e.data).type==='reload')location.reload();}catch{}};})();";
+// client scripts opens one socket.
+export const LIVE_RELOAD_CLIENT = hmrClientLine(HMR_PATH);
 
-// One unmasked server text frame (RFC 6455 §5.2). Live-reload messages are a
-// few bytes, so the 16-bit length form is the largest this needs.
+// How many update chunks are kept for pages that are slow to fetch theirs.
+const UPDATE_CHUNKS_KEPT = 20;
+
+// One unmasked server text frame (RFC 6455 §5.2). An HMR message is small, but
+// a build error carries the bundler's whole log, so the 64-bit length form is
+// there too.
 export function textFrame(text) {
   const payload = new TextEncoder().encode(text);
-  if (payload.length > 0xffff) throw new RangeError("live-reload frame too large");
-  const head = payload.length < 126 ? [0x81, payload.length] : [0x81, 126, payload.length >> 8, payload.length & 0xff];
+  const n = payload.length;
+  const head =
+    n < 126 ? [0x81, n]
+    : n <= 0xffff ? [0x81, 126, n >> 8, n & 0xff]
+    : [0x81, 127, 0, 0, 0, 0, (n >>> 24) & 0xff, (n >>> 16) & 0xff, (n >>> 8) & 0xff, n & 0xff];
   const out = new Uint8Array(head.length + payload.length);
   out.set(head, 0);
   out.set(payload, head.length);
@@ -174,32 +182,36 @@ export function createHtmlPages({ build, fs, path, cwd, bunfig, loadPlugin, warn
   const assets = new Map(); // pathname -> { body, type }
   const pages = new Map(); // mode + index -> { html, inputs: Map<file, mtimeMs>, urls }
   let staticConfig = null;
-  // Live reload: the sockets of pages that are open, and one watcher per input
-  // file of a page built in hmr mode. Watchers are unref'd: the server is what
-  // keeps the process alive, and stop() closes both.
+  // HMR: the sockets of pages that are open, and one watcher per input file of a
+  // page built in hmr mode. Watchers are unref'd: the server is what keeps the
+  // process alive, and stop() closes both.
   const clients = new Set();
   const watchers = new Map(); // file -> FSWatcher
-  let reloadTimer = null;
-  const broadcastReload = () => {
-    reloadTimer = null;
-    const frame = textFrame(JSON.stringify({ type: "reload" }));
+  const updates = []; // update chunk URLs, oldest first
+  let changeTimer = null;
+  let rebuilding = Promise.resolve();
+  const broadcast = (message) => {
+    const frame = textFrame(JSON.stringify(message));
     for (const socket of clients) {
       try { socket.write(frame); } catch {}
     }
   };
   // An editor's save is often several events (truncate, write, rename); one
-  // reload for the burst.
-  const scheduleReload = () => {
-    if (reloadTimer) clearTimeout(reloadTimer);
-    reloadTimer = setTimeout(broadcastReload, 30);
-    if (reloadTimer && typeof reloadTimer.unref === "function") reloadTimer.unref();
+  // rebuild for the burst, and rebuilds one at a time.
+  const scheduleRebuild = () => {
+    if (changeTimer) clearTimeout(changeTimer);
+    changeTimer = setTimeout(() => {
+      changeTimer = null;
+      rebuilding = rebuilding.then(rebuildHotPages, () => {});
+    }, 30);
+    if (changeTimer && typeof changeTimer.unref === "function") changeTimer.unref();
   };
   const watchInputs = (inputs) => {
     if (typeof fs.watch !== "function") return;
     for (const file of inputs.keys()) {
       if (watchers.has(file)) continue;
       try {
-        const w = fs.watch(file, scheduleReload);
+        const w = fs.watch(file, scheduleRebuild);
         if (typeof w.unref === "function") w.unref();
         w.on("error", () => { try { w.close(); } catch {} watchers.delete(file); });
         watchers.set(file, w);
@@ -208,6 +220,56 @@ export function createHtmlPages({ build, fs, path, cwd, bunfig, loadPlugin, warn
       }
     }
   };
+  const addUpdate = (url, body) => {
+    assets.set(url, { body, type: "text/javascript;charset=utf-8" });
+    updates.push(url);
+    while (updates.length > UPDATE_CHUNKS_KEPT) assets.delete(updates.shift());
+  };
+  const rel = (file) => (file.startsWith("/") ? path.relative(cwd, file) : file);
+
+  // Rebuild every hmr page that is out of date and tell the open pages what
+  // changed. What the page has is the previous build; what it gets is the
+  // difference between that and this one, so a page that is open across several
+  // edits is sent each of them in order.
+  async function rebuildHotPages() {
+    for (const [key, page] of [...pages]) {
+      if (!page.hmr || fresh(page)) continue;
+      let next;
+      try {
+        next = await bundlePage(page.index, true, true);
+      } catch (e) {
+        // The page keeps running what it has. The next request for it rebuilds
+        // and fails again, which is where the error is answered with a 500.
+        const message = String((e && e.message) || e);
+        console.error("[Bun] " + message);
+        broadcast({ type: "error", message });
+        continue;
+      }
+      for (const url of page.urls) if (!next.urls.includes(url)) assets.delete(url);
+      pages.set(key, next);
+      watchInputs(next.inputs);
+      let reload = next.inputs.get(page.index) !== page.inputs.get(page.index) || next.scripts.length !== page.scripts.length;
+      const sends = [];
+      for (let i = 0; !reload && i < next.scripts.length; i++) {
+        const before = page.scripts[i];
+        const after = next.scripts[i];
+        if (before.entry !== after.entry) { reload = true; break; }
+        const changed = after.list.filter((d) => before.defs.get(d.id) !== d.text);
+        if (!changed.length) continue;
+        const files = changed.map((d) => rel(d.file || d.id));
+        const body = updateChunk({ entry: after.entry, defs: changed.map((d) => d.text), files });
+        const url = `/_bun/hmr-update/${contentHash(body)}.js`;
+        addUpdate(url, body);
+        sends.push({ type: "update", entry: after.entry, url, files });
+      }
+      if (reload) {
+        broadcast({ type: "reload" });
+        continue;
+      }
+      for (const m of sends) broadcast(m);
+      if (page.cssUrl && next.cssUrl && page.cssUrl !== next.cssUrl) broadcast({ type: "css", from: page.cssUrl, to: next.cssUrl });
+    }
+  }
 
   function serveStatic() {
     if (staticConfig) return staticConfig;
@@ -246,6 +308,8 @@ export function createHtmlPages({ build, fs, path, cwd, bunfig, loadPlugin, warn
     const resolveRef = (ref) => (ref.startsWith("/") ? path.join(cwd, ref) : path.resolve(dir, ref));
     const cssTexts = [];
     const urls = [];
+    const hot = development && hmr;
+    const hotScripts = [];
 
     for (const s of styles) {
       const file = resolveRef(s.href);
@@ -262,12 +326,13 @@ export function createHtmlPages({ build, fs, path, cwd, bunfig, loadPlugin, warn
         sourcemap: development ? "inline" : "none",
         define: {
           "process.env.NODE_ENV": JSON.stringify(development ? "development" : "production"),
-          "import.meta.hot": "undefined",
+          "import.meta.hot": hot ? "__vv_hot" : "undefined",
           ...define,
         },
         plugins,
         metafile: true,
         throw: false,
+        ...(hot ? { [HMR_BUILD]: true } : {}),
       });
       if (!result.success) {
         const text = result.logs.filter((l) => l.level === "error").map((l) => l.message).join("\n");
@@ -282,7 +347,11 @@ export function createHtmlPages({ build, fs, path, cwd, bunfig, loadPlugin, warn
       }
       const js = result.outputs.find((o) => o.kind === "entry-point");
       const css = result.outputs.find((o) => o.kind === "asset" && o.loader === "css");
-      const code = (development && hmr ? LIVE_RELOAD_CLIENT : "") + (await js.text());
+      const code = (hot ? LIVE_RELOAD_CLIENT : "") + (await js.text());
+      if (hot) {
+        const info = js[HMR_BUILD];
+        hotScripts.push({ entry: info.entry, defs: info.defs, byId: new Map(info.defs.map((d) => [d.id, d.text])) });
+      }
       if (css) cssTexts.push(await css.text());
       const base = path.basename(entry).replace(/\.[^.]+$/, "");
       const url = development && hmr ? `/_bun/client/${base}-${js.hash}.js` : `/chunk-${js.hash.slice(0, 8)}.js`;
@@ -295,16 +364,28 @@ export function createHtmlPages({ build, fs, path, cwd, bunfig, loadPlugin, warn
       );
     }
 
+    let cssUrl = null;
     if (cssTexts.length) {
       const text = cssTexts.join("\n");
       const hash = contentHash(text);
       const url = development && hmr ? `/_bun/asset/${hash}.css` : `/chunk-${hash.slice(0, 8)}.css`;
+      cssUrl = url;
       assets.set(url, { body: text, type: "text/css;charset=utf-8" });
       urls.push(url);
       head.unshift(development && hmr ? `<link rel="stylesheet" href="${url}">` : `<link rel="stylesheet" crossorigin href="${url}">`);
     }
 
-    return { html: rewriteHtml(html, { remove: [...scripts, ...styles], head }), inputs, urls };
+    return {
+      html: rewriteHtml(html, { remove: [...scripts, ...styles], head }),
+      inputs,
+      urls,
+      index,
+      hmr: hot,
+      cssUrl,
+      // Per module script: the bundle's entry module and its definitions, which
+      // the next rebuild is diffed against.
+      scripts: hotScripts.map((h) => ({ entry: h.entry, defs: h.byId, list: h.defs })),
+    };
   }
 
   return {
@@ -312,8 +393,8 @@ export function createHtmlPages({ build, fs, path, cwd, bunfig, loadPlugin, warn
       if (development && hmr) {
         warn(
           "html-hmr",
-          "Bun.serve: hot module replacement is live reload in the Vivari shim. When a file an HTML route imports " +
-            "changes, the open page reloads and is rebuilt; module state is not kept and import.meta.hot is undefined.",
+          "Bun.serve: hot module replacement works through import.meta.hot, but React Fast Refresh is not " +
+            "implemented in the Vivari shim, so an edit with no import.meta.hot.accept() above it reloads the page.",
         );
       }
       const index = bundle.index;
@@ -328,7 +409,7 @@ export function createHtmlPages({ build, fs, path, cwd, bunfig, loadPlugin, warn
         if (page) for (const url of page.urls) if (!next.urls.includes(url)) assets.delete(url);
         page = next;
         pages.set(key, page);
-        if (development && hmr) watchInputs(page.inputs);
+        if (page.hmr) watchInputs(page.inputs);
       }
       return new Response(page.html, { headers: { "content-type": "text/html;charset=utf-8" } });
     },
@@ -347,7 +428,7 @@ export function createHtmlPages({ build, fs, path, cwd, bunfig, loadPlugin, warn
       socket.on("error", () => { drop(); try { socket.destroy(); } catch {} });
     },
     close() {
-      if (reloadTimer) clearTimeout(reloadTimer);
+      if (changeTimer) clearTimeout(changeTimer);
       for (const w of watchers.values()) { try { w.close(); } catch {} }
       watchers.clear();
       for (const socket of clients) { try { socket.destroy(); } catch {} }

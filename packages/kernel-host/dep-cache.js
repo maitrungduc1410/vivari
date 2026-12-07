@@ -195,16 +195,66 @@ async function inflateGzip(bytes) {
 
 export async function createDepCache({ access, storage, maxBytes = DEFAULT_MAX_BYTES }) {
   // index: key -> { size, atime } (a real snapshot) | { alias, atime } (a pointer).
+  //
+  // Every tab on an origin shares this storage, so the index is one blob that
+  // several writers can race on. Rewriting it from this tab's in-memory copy lost
+  // the other tab's entries (two tabs installing at once: one snapshot's blob was
+  // written and its index entry was not). So every change is a read-modify-write
+  // under a lock: re-read the index from storage, apply this change, write it back.
+  // `storage.lock(fn)` is the cross-tab lock (a Web Lock in the browser); the local
+  // queue serialises this instance's own async callers, which would interleave
+  // across their awaits in the same way without it. Lookups re-read the index too,
+  // so a snapshot another tab saved is found without a reload.
   let index = { entries: {} };
-  try {
-    const raw = await storage.get(INDEX_KEY);
-    if (raw && raw.length) {
-      const parsed = JSON.parse(dec.decode(raw));
-      if (parsed && parsed.entries) index = parsed;
+  let queue = Promise.resolve();
+  const crossTab = typeof storage.lock === "function" ? (fn) => storage.lock(fn) : (fn) => fn();
+  const locked = (fn) => {
+    const run = queue.then(() => crossTab(fn));
+    queue = run.catch(() => {});
+    return run;
+  };
+
+  // The index on storage, or null when it is absent or unreadable (a first run, or
+  // a corrupt blob: either way the in-memory copy is the best there is).
+  async function readIndex() {
+    try {
+      const raw = await storage.get(INDEX_KEY);
+      if (raw && raw.length) {
+        const parsed = JSON.parse(dec.decode(raw));
+        if (parsed && parsed.entries) return parsed;
+      }
+    } catch {
+      /* unreadable → keep what we have */
     }
-  } catch {
-    /* first run / corrupt index → start empty */
+    return null;
   }
+
+  async function writeIndex() {
+    try {
+      await storage.put(INDEX_KEY, enc.encode(JSON.stringify(index)));
+    } catch {
+      /* best effort — a lost index just means a cold cache next boot */
+    }
+  }
+
+  // Bring the in-memory index up to date with storage, under the lock.
+  const refresh = () =>
+    locked(async () => {
+      const fresh = await readIndex();
+      if (fresh) index = fresh;
+    });
+
+  // Apply `fn` to the current index and write it back, as one locked step.
+  const mutate = (fn) =>
+    locked(async () => {
+      const fresh = await readIndex();
+      if (fresh) index = fresh;
+      const out = await fn();
+      await writeIndex();
+      return out;
+    });
+
+  await refresh();
 
   const entries = () => index.entries;
   const totalBytes = () => {
@@ -212,14 +262,6 @@ export async function createDepCache({ access, storage, maxBytes = DEFAULT_MAX_B
     for (const e of Object.values(index.entries)) if (e && e.blob) n += e.size | 0;
     return n;
   };
-
-  async function persistIndex() {
-    try {
-      await storage.put(INDEX_KEY, enc.encode(JSON.stringify(index)));
-    } catch {
-      /* best effort — a lost index just means a cold cache next boot */
-    }
-  }
 
   // Resolve an alias chain to the underlying snapshot key (or null if missing).
   function resolve(key) {
@@ -237,6 +279,7 @@ export async function createDepCache({ access, storage, maxBytes = DEFAULT_MAX_B
 
   /** Is there a snapshot for `key` (following aliases)? */
   async function has(key) {
+    await refresh();
     return resolve(key) != null;
   }
 
@@ -261,13 +304,16 @@ export async function createDepCache({ access, storage, maxBytes = DEFAULT_MAX_B
     if (!probe || probe.kind !== "dir") return null;
 
     const { archive, fileCount, entryCount } = pack(nm);
+    // The blob is written outside the lock (it is large, and its own file); only
+    // the index change has to be atomic with respect to the other tabs.
     await storage.put(key, archive);
-    index.entries[key] = { blob: true, size: archive.length, atime: Date.now() };
-    for (const a of aliasKeys) {
-      if (a && a !== key) index.entries[a] = { alias: key, atime: Date.now() };
-    }
-    await evict(key);
-    await persistIndex();
+    await mutate(async () => {
+      index.entries[key] = { blob: true, size: archive.length, atime: Date.now() };
+      for (const a of aliasKeys) {
+        if (a && a !== key) index.entries[a] = { alias: key, atime: Date.now() };
+      }
+      await evict(key);
+    });
     return { key, bytes: archive.length, files: fileCount, entries: entryCount };
   }
 
@@ -291,12 +337,13 @@ export async function createDepCache({ access, storage, maxBytes = DEFAULT_MAX_B
     const info = inspect(archive);
     if (!info) return null;
     await storage.put(key, archive);
-    index.entries[key] = { blob: true, size: archive.length, atime: Date.now(), shipped: !!shipped };
-    for (const a of aliasKeys) {
-      if (a && a !== key) index.entries[a] = { alias: key, atime: Date.now() };
-    }
-    await evict(key);
-    await persistIndex();
+    await mutate(async () => {
+      index.entries[key] = { blob: true, size: archive.length, atime: Date.now(), shipped: !!shipped };
+      for (const a of aliasKeys) {
+        if (a && a !== key) index.entries[a] = { alias: key, atime: Date.now() };
+      }
+      await evict(key);
+    });
     return { key, bytes: archive.length, files: info.fileCount, entries: info.entryCount };
   }
 
@@ -309,6 +356,7 @@ export async function createDepCache({ access, storage, maxBytes = DEFAULT_MAX_B
    * 0 on a miss.
    */
   async function restore(key, dir, onPath) {
+    await refresh();
     const real = resolve(key);
     if (!real) return 0;
     const raw = await storage.get(real);
@@ -316,9 +364,10 @@ export async function createDepCache({ access, storage, maxBytes = DEFAULT_MAX_B
     if (!count) return 0;
 
     // LRU touch so a just-used snapshot isn't the next evicted.
-    const ent = index.entries[real];
-    if (ent) ent.atime = Date.now();
-    await persistIndex();
+    await mutate(() => {
+      const ent = index.entries[real];
+      if (ent) ent.atime = Date.now();
+    });
     return count;
   }
 
@@ -355,17 +404,18 @@ export async function createDepCache({ access, storage, maxBytes = DEFAULT_MAX_B
 
   /** Drop everything (used by resetVfs). */
   async function clear() {
-    for (const k of Object.keys(index.entries)) {
-      if (index.entries[k] && index.entries[k].blob) {
-        try {
-          await storage.delete(k);
-        } catch {
-          /* ignore */
+    await mutate(async () => {
+      for (const k of Object.keys(index.entries)) {
+        if (index.entries[k] && index.entries[k].blob) {
+          try {
+            await storage.delete(k);
+          } catch {
+            /* ignore */
+          }
         }
       }
-    }
-    index = { entries: {} };
-    await persistIndex();
+      index = { entries: {} };
+    });
   }
 
   return { has, save, importArchive, restore, clear, hashDepKey };

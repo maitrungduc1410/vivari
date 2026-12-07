@@ -149,7 +149,7 @@ function normalizePreviewWildcardDomain(raw: string | undefined): string | undef
 // Ember writes it as a class field (`rootURL = '/preview/4200/'`) rather than an
 // object key — still only ever matched against a literal `/preview/<port>/` value.
 function rewritePreviewBaseToRoot(files: Record<string, string>): Record<string, string> {
-  const re = /((?:base|basename|baseUrl|rootURL)\s*[:=]\s*)(['"`])\/preview\/\d+\/\2/g;
+  const re = /((?:base|basename|baseUrl|baseURL|rootURL)\s*[:=]\s*)(['"`])\/preview\/\d+\/\2/g;
   const out: Record<string, string> = {};
   for (const [path, content] of Object.entries(files)) {
     out[path] = content.replace(re, (_m, key: string, q: string) => `${key}${q}/${q}`);

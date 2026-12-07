@@ -406,6 +406,13 @@ async function createOpfsDepStorage() {
         /* already gone */
       }
     },
+    // Every tab on the origin shares vv-depcache/, so dep-cache.js does its index
+    // read-modify-write under this lock (the OPFS manifest's pattern). Without
+    // Web Locks (no such browser ships SAB) it degrades to unlocked.
+    lock(fn) {
+      const locks = (navigator as any).locks;
+      return locks && typeof locks.request === "function" ? locks.request("vv-depcache-index", fn) : fn();
+    },
   };
 }
 

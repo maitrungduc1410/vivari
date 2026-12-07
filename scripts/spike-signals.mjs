@@ -172,6 +172,32 @@ if (!isMainThread) {
       ready();
       break;
 
+    // Parked in a blocking stdin read (OP_READ_STDIN) with a SIGINT handler: a
+    // Python REPL at an idle prompt. The read has to end with EINTR, or the
+    // handler can never run and Ctrl-C does nothing.
+    case "stdin-eintr":
+      process_.on("SIGINT", (name) => {
+        say(`caught ${name}\n`);
+        signals.standDown(name);
+      });
+      ready();
+      // One read per loop turn, as the REPL does: after an EINTR the loop has to
+      // turn before the handler can run.
+      {
+        let reads = 0;
+        const readOnce = () => {
+          try {
+            const got = syscalls.readStdin();
+            say(`read ${JSON.stringify(Buffer.from(got).toString())}\n`);
+          } catch (e) {
+            say(`read threw ${e && e.code}\n`);
+          }
+          if (++reads < 2) loop.setTimeout(readOnce, 0);
+        };
+        loop.setTimeout(readOnce, 10);
+      }
+      break;
+
     // Catches SIGINT but never exits — the parent sends it twice.
     case "sigint-hangs":
       process_.on("SIGINT", (name) => say(`caught ${name}\n`));
@@ -423,6 +449,30 @@ if (isMainThread) {
     check(kernel.procs.has(pid), "a second Ctrl-C at a prompt that answers is not a kill");
     const hits = (out.get(pid) || "").split("caught SIGINT").length - 1;
     check(hits === 2, `the handler ran for both interrupts (${hits})`);
+    kernel.signal(pid, "SIGKILL");
+    await settled(pid);
+  }
+
+  // 4c ── a caught signal ends a parked stdin read with EINTR, like read(2).
+  section("a caught signal ends a parked stdin read");
+  {
+    const pid = spawn("stdin-eintr");
+    await waitFor(pid, "READY");
+    const t0 = now();
+    while (!(kernel.procs.get(pid) && kernel.procs.get(pid).stdinWaiting) && now() - t0 < 2000) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    check(kernel.procs.get(pid).stdinWaiting, "the guest is parked in OP_READ_STDIN");
+    kernel.signal(pid, "SIGINT");
+    await waitFor(pid, "read threw");
+    const text = out.get(pid) || "";
+    check(text.includes("read threw EINTR"), "the read ended with EINTR", text.trim());
+    check(kernel.procs.has(pid), "the process is still alive");
+    await waitFor(pid, "caught SIGINT");
+    check(true, "the handler ran once the read returned");
+    kernel.sendStdin(pid, "after\n");
+    await waitFor(pid, "read \"after");
+    check((out.get(pid) || "").includes('read "after\\n"'), "the next read gets the next line");
     kernel.signal(pid, "SIGKILL");
     await settled(pid);
   }

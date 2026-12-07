@@ -4690,10 +4690,11 @@ console.log("== Bun.build for a dev server: source maps, CSS, metafile, cycles, 
     ok(!!js && !!css, "dev+hmr: the page gets Bun's /_bun/client and /_bun/asset tags in place of its own");
     ok(!/main\.ts|page\.css/.test(html) && html.includes("https://cdn.example/x.js"), "…the local tags are gone and a cross-origin classic script is left as written");
     const jsBody = js ? await pages.asset(js[1]).text() : "";
-    ok(/from-plugin/.test(jsBody) && /development/.test(jsBody) && /"F"/.test(jsBody) && !/import\.meta\.hot/.test(jsBody), "the script was bundled with the bunfig plugin and define, NODE_ENV inlined and import.meta.hot replaced");
+    ok(/from-plugin/.test(jsBody) && /development/.test(jsBody) && /"F"/.test(jsBody) && !/import\.meta\.hot \?/.test(jsBody) && /\(__vv_hot \? "-hot"/.test(jsBody), "the script was bundled with the bunfig plugin and define, NODE_ENV inlined and import.meta.hot replaced");
     ok(css && /h1 \{ color: blue \}/.test(await pages.asset(css[1]).text()), "…and the stylesheet is served from its asset URL");
-    ok(pageWarn.includes("html-hmr"), "…and that HMR is live reload, without module state or import.meta.hot, is said out loud");
-    ok(jsBody.startsWith(LIVE_RELOAD_CLIENT) && !LIVE_RELOAD_CLIENT.includes("\n"), "the dev client bundle starts with the live-reload client, on its first line so source-map lines hold");
+    ok(pageWarn.includes("html-hmr"), "…and that React Fast Refresh is missing (an edit with no accept() above it reloads) is said out loud");
+    ok(jsBody.startsWith(LIVE_RELOAD_CLIENT) && !LIVE_RELOAD_CLIENT.includes("\n"), "the dev client bundle starts with the HMR client, on its first line so source-map lines hold");
+    ok(/__vv_hot/.test(jsBody) && /__vvBunHmr/.test(jsBody), "…and carries the HMR runtime, with import.meta.hot defined to the module's own handle");
 
     // The client itself: it opens one socket on the page's own host, and reloads
     // only on a reload message.
@@ -4704,7 +4705,8 @@ console.log("== Bun.build for a dev server: source maps, CSS, metafile, cycles, 
       class FakeWS { constructor(url) { this.url = url; sockets.push(this); } }
       const ctx = { WebSocket: FakeWS, location: { protocol: "https:", host: "ide.test", reload: () => reloads++ }, JSON };
       ctx.globalThis = ctx;
-      vm.runInNewContext(LIVE_RELOAD_CLIENT + LIVE_RELOAD_CLIENT, ctx);
+      const client = LIVE_RELOAD_CLIENT.replace("import.meta.url", JSON.stringify("https://ide.test/_bun/client/main-0.js"));
+      vm.runInNewContext(client + client, ctx);
       ok(sockets.length === 1 && sockets[0].url === "wss://ide.test" + HMR_PATH, "the client opens one socket, wss on https, at the page host's " + HMR_PATH);
       sockets[0].onmessage({ data: "not json" });
       sockets[0].onmessage({ data: JSON.stringify({ type: "other" }) });
@@ -4721,7 +4723,9 @@ console.log("== Bun.build for a dev server: source maps, CSS, metafile, cycles, 
     await new Promise((r) => setTimeout(r, 20));
     w("web/main.ts", 'document.title = "edited";');
     for (let i = 0; i < 100 && fakeSocket.got.length === 0; i++) await new Promise((r) => setTimeout(r, 10));
-    ok(fakeSocket.got.length === 1 && Buffer.from(fakeSocket.got[0]).subarray(2).toString() === '{"type":"reload"}', "editing an imported file sends one reload frame to the open page");
+    const firstMsg = fakeSocket.got.length ? JSON.parse(Buffer.from(fakeSocket.got[0]).subarray(fakeSocket.got[0][1] === 126 ? 4 : 2).toString()) : {};
+    ok(fakeSocket.got.length === 1 && firstMsg.type === "update" && firstMsg.files.join() === "web/main.ts" && /^\/_bun\/hmr-update\/[0-9a-f]{16}\.js$/.test(firstMsg.url), "editing an imported file sends the open page one update naming it and its update chunk");
+    ok(firstMsg.url && /edited/.test(await pages.asset(firstMsg.url).text()), "…and the chunk is served, holding the new definition");
     fakeSocket.emit("data", Buffer.from([0x88, 0x80, 0, 0, 0, 0]));
     w("web/page.css", "h1 { color: red }\n");
     await new Promise((r) => setTimeout(r, 200));
@@ -4735,6 +4739,158 @@ console.log("== Bun.build for a dev server: source maps, CSS, metafile, cycles, 
     const prodJs = /src="(\/chunk-[0-9a-f]{8}\.js)"/.exec(prod);
     ok(prodJs && !(await pages.asset(prodJs[1]).text()).includes(HMR_PATH), "…with no live-reload client in the production bundle");
     pages.close();
+
+    // ---- import.meta.hot: a page that takes updates, driven end to end ----
+    // The served bundle runs in a vm context standing in for the tab; the page's
+    // socket is a fake fed the frames the server wrote; an update chunk is loaded
+    // through the client's import seam. What is asserted is what Bun's
+    // devserver.d.ts promises, not how this runtime happens to do it.
+    {
+      const vm = nodeRequire("node:vm");
+      const EventEmitter = nodeRequire("node:events");
+      const hot = (f, t) => w("hot/" + f, t);
+      hot("index.html", '<html><head><link rel="stylesheet" href="./a.css"><script type="module" src="./main.ts"></script></head><body></body></html>');
+      hot("a.css", "h1 { color: blue }");
+      // label.ts accepts itself; main.ts does not, and counts its own runs, so a
+      // patched importer is told apart from a re-run one.
+      hot("main.ts", [
+        'import { label } from "./label";',
+        'import { count } from "./counter";',
+        'import { shape } from "./shape";',
+        'import { leaf } from "./leaf";',
+        'import "./events";',
+        "globalThis.mainRuns = (globalThis.mainRuns || 0) + 1;",
+        'globalThis.out = () => label() + ":" + count() + ":" + shape + ":" + leaf;',
+        'import.meta.hot.accept("./shape", (m) => { globalThis.depGot = m && m.shape; });',
+      ].join("\n"));
+      hot("label.ts", 'export const label = () => "v1";\nimport.meta.hot.accept();');
+      // Bun's own example: `data.x ??= …` writes to data, which is what makes
+      // the module accept itself.
+      hot("counter.ts", 'const data = import.meta.hot.data;\ndata.n ??= 0;\nexport const count = () => ++data.n;\nimport.meta.hot.dispose(() => { globalThis.disposed = (globalThis.disposed || 0) + 1; });');
+      hot("shape.ts", 'export const shape = "square";');
+      hot("leaf.ts", 'export const leaf = "L1";');
+      hot("events.ts", 'globalThis.seen = [];\nfor (const e of ["vite:beforeUpdate", "bun:afterUpdate", "bun:beforeFullReload", "bun:error", "bun:ws:connect"]) import.meta.hot.on(e, () => globalThis.seen.push(e));\nimport.meta.hot.accept();');
+      const hotPages = createHtmlPages({ build: Bun.build, fs: fsMod, path: pathMod, cwd: dir, bunfig: { dir, plugins: [], define: {} }, loadPlugin: () => null, warn: () => {} });
+      const page = new HTMLBundle(pathMod.join(dir, "hot/index.html"));
+      const pageHtml = await (await hotPages.serve(page, { development: true, hmr: true })).text();
+      const clientUrl = /src="([^"]+)"/.exec(pageHtml)[1];
+      const cssUrl0 = /href="([^"]+)"/.exec(pageHtml)[1];
+      // A served ESM bundle ends in export statements, and the client reads
+      // import.meta.url; a vm script has neither, so those two are substituted.
+      const pageSrc = (await hotPages.asset(clientUrl).text())
+        .replace("import.meta.url", JSON.stringify("http://ide.test/preview/3000" + clientUrl))
+        .replace(/\nexport [^\n]*/g, "\n");
+      const sockets = [];
+      let reloads = 0;
+      const imports = [];
+      const errors = [];
+      const link = { href: cssUrl0, getAttribute() { return this.href; }, setAttribute(_k, v) { this.href = v; } };
+      const ctx = vm.createContext({
+        WebSocket: class { constructor(u) { this.url = u; sockets.push(this); } },
+        location: { protocol: "http:", host: "ide.test", reload: () => reloads++ },
+        document: { querySelectorAll: () => [link] },
+        console: { info() {}, log() {}, error: (...a) => errors.push(a.map(String).join(" ")) },
+      });
+      vm.runInContext("globalThis.globalThis = globalThis", ctx);
+      ctx.__vvBunHmrImport = async (u) => {
+        imports.push(u);
+        const body = hotPages.asset(new URL(u).pathname.replace(/^\/preview\/3000/, ""));
+        if (!body) throw new Error("no such chunk " + u);
+        vm.runInContext(await body.text(), ctx);
+      };
+      const socket = Object.assign(new EventEmitter(), { got: [], write(b) { b = Buffer.from(b); this.got.push(b.subarray(b[1] === 126 ? 4 : b[1] === 127 ? 10 : 2).toString()); } });
+      let ranPage = null;
+      try { vm.runInContext(pageSrc, ctx); } catch (e) { ranPage = e; }
+      let out = ranPage ? "" : ctx.out();
+      ok(!ranPage && out === "v1:1:square:L1" && ctx.mainRuns === 1, `the hmr bundle runs as a page (${ranPage || out})`);
+      sockets[0].onopen();
+      ok(ctx.seen.includes("bun:ws:connect"), "…and bun:ws:connect fires when its socket opens");
+      hotPages.addClient(socket);
+      await new Promise((r) => setTimeout(r, 30));
+      const edit = async (file, text) => {
+        socket.got.length = 0;
+        hot(file, text);
+        for (let i = 0; i < 200 && socket.got.length === 0; i++) await new Promise((r) => setTimeout(r, 10));
+        for (const m of socket.got) sockets[0].onmessage({ data: m });
+        for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 10));
+        return socket.got.map((m) => JSON.parse(m));
+      };
+
+      let msgs = await edit("label.ts", 'export const label = () => "v2";\nimport.meta.hot.accept();');
+      ok(msgs.length === 1 && msgs[0].type === "update" && msgs[0].files.join() === "hot/label.ts", "an edit sends one update naming the file");
+      ok(imports.length === 1 && imports[0].startsWith("http://ide.test/preview/3000/_bun/hmr-update/"), "…the page fetches the chunk from beside its own script, under the preview prefix");
+      out = ctx.out();
+      ok(out === "v2:2:square:L1" && ctx.mainRuns === 1, `accept(): the module is replaced and its importer is patched without re-running (${out}, main ran ${ctx.mainRuns}x)`);
+      ok(reloads === 0 && ctx.seen.includes("vite:beforeUpdate") && ctx.seen.includes("bun:afterUpdate"), "…with no reload, and beforeUpdate/afterUpdate fired (a vite: name works as the bun: one)");
+
+      msgs = await edit("counter.ts", 'const data = import.meta.hot.data;\ndata.n ??= 0;\nexport const count = () => (data.n += 10);\nimport.meta.hot.dispose(() => { globalThis.disposed = (globalThis.disposed || 0) + 1; });');
+      out = ctx.out();
+      ok(reloads === 0 && ctx.disposed === 1 && out === "v2:12:square:L1", `writing to import.meta.hot.data accepts, dispose runs first, and data carries over (${out}, disposed ${ctx.disposed}, reloads ${reloads})`);
+
+      msgs = await edit("shape.ts", 'export const shape = "circle";');
+      ok(ctx.depGot === "circle" && ctx.mainRuns === 1, `accept(dep, cb): the importer's callback gets the new module and the importer does not re-run (${ctx.depGot})`);
+
+      const seenBefore = ctx.seen.length;
+      msgs = await edit("leaf.ts", 'export const leaf = "L2";');
+      ok(reloads === 1 && ctx.seen.slice(seenBefore).includes("bun:beforeFullReload"), `a change no accept() takes reloads the page, after bun:beforeFullReload (reloads ${reloads})`);
+      ok(ctx.out().endsWith(":L1"), "…and the module is not swapped underneath a page that is about to reload");
+
+      msgs = await edit("a.css", "h1 { color: red }");
+      ok(msgs.length === 1 && msgs[0].type === "css" && link.href === msgs[0].to && link.href !== cssUrl0 && hotPages.asset(link.href), "an edited stylesheet is swapped in place: the link points at the new, served asset");
+
+      msgs = await edit("label.ts", 'export const label = () => { throw new Error("boom"); };\nimport.meta.hot.accept();\nthrow new Error("boom at load");');
+      ok(reloads === 1 && errors.some((e) => /boom at load/.test(e)) && ctx.seen.includes("bun:error"), `a module that throws while being replaced is reported in the console and as bun:error, not with a reload (reloads ${reloads}, ${JSON.stringify(errors)})`);
+
+      const missing = await edit("nope.ts", "x");
+      ok(missing.length === 0, "a file no page was built from changes nothing");
+      // Bun.build's `define` is what fails a build here (the bundler does not
+      // validate syntax), so a broken plugin-free build is made by a missing import.
+      msgs = await edit("label.ts", 'import "./does-not-exist";\nexport const label = () => "v3";');
+      ok(msgs.length === 1 && msgs[0].type === "error" && /does-not-exist/.test(msgs[0].message) && errors.some((e) => /does-not-exist/.test(e)), "a build error is sent to the page, which prints it and stays as it was");
+
+      await edit("label.ts", 'export const label = () => "v3";\nimport.meta.hot.accept();');
+      msgs = await edit("index.html", '<html><head><link rel="stylesheet" href="./a.css"><script type="module" src="./main.ts"></script></head><body>x</body></html>');
+      ok(msgs.length === 1 && msgs[0].type === "reload" && reloads === 2, "an edited HTML file reloads the page");
+
+      // The page the studio actually shows: served at /preview/3000/, naming its
+      // script root-absolute, so import.meta.url has no prefix. Hamur's preview
+      // took an edit with no hot update and no reload, which is the outcome these
+      // pin away: the chunk is fetched under the page's prefix, and anything that
+      // stops an update falls back to a reload instead of a console line.
+      const page2 = async (importer) => {
+        const html = await (await hotPages.serve(page, { development: true, hmr: true })).text();
+        const url = /src="([^"]+)"/.exec(html)[1];
+        const src = (await hotPages.asset(url).text()).replace("import.meta.url", JSON.stringify("http://ide.test" + url)).replace(/\nexport [^\n]*/g, "\n");
+        const st = { socks: [], reloads: 0, imports: [] };
+        const c = vm.createContext({
+          WebSocket: class { constructor(u) { st.socks.push(this); } },
+          location: { protocol: "http:", host: "ide.test", pathname: "/preview/3000/", reload: () => st.reloads++ },
+          document: { querySelectorAll: () => [] },
+          console: { info() {}, log() {}, warn() {}, error() {} },
+        });
+        vm.runInContext("globalThis.globalThis = globalThis", c);
+        c.__vvBunHmrImport = async (u) => { st.imports.push(u); await importer(u, c); };
+        vm.runInContext(src, c);
+        st.send = async (m) => { st.socks[0].onmessage({ data: JSON.stringify(m) }); for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 10)); };
+        st.ctx = c;
+        return st;
+      };
+      const good = await page2(async (u, c) => { vm.runInContext(await hotPages.asset(new URL(u).pathname.replace(/^\/preview\/3000/, "")).text(), c); });
+      socket.got.length = 0;
+      hot("label.ts", 'export const label = () => "v4";\nimport.meta.hot.accept();');
+      for (let i = 0; i < 200 && socket.got.length === 0; i++) await new Promise((r) => setTimeout(r, 10));
+      const upd = socket.got.map((m) => JSON.parse(m)).find((m) => m.type === "update");
+      if (upd) await good.send(upd);
+      ok(upd && good.imports.length === 1 && good.imports[0].startsWith("http://ide.test/preview/3000/_bun/hmr-update/"), `a root-absolute page script under /preview/3000/ still fetches its update under the prefix (${good.imports[0]})`);
+      ok(good.reloads === 0 && good.ctx.out().startsWith("v4:"), "…and applies it in place");
+      const broken = await page2(async () => { throw new Error("network down"); });
+      if (upd) await broken.send(upd);
+      ok(broken.reloads === 1, `an update chunk that cannot be loaded reloads the page rather than leaving the old code running (reloads ${broken.reloads})`);
+      const other = await page2(async () => {});
+      await other.send({ type: "update", entry: "not-this-page", url: "/_bun/hmr-update/x.js", files: ["x.ts"] });
+      ok(other.reloads === 0 && other.imports.length === 0, "an update for another page's bundle is left alone");
+      hotPages.close();
+    }
 
     // The scanner's edges, which decide what Bun bundles and what it leaves alone.
     const scanned = scanHtml('<script src="/a.js"></script><script type="module">inline()</script><script type="module" src="//x/y.js"></script><script type=module src=/b.ts></script><link rel="preload stylesheet" href="c.css"><link rel="icon" href="i.png">');
@@ -7402,6 +7558,15 @@ console.log("== Bun.Archive's smaller observable shapes ==");
     ok(e !== null, "Bun." + api + "() throws for a command that is not on PATH, instead of killing the caller later");
     ok(e && e.message === 'Executable not found in $PATH: "no-such-cmd-xyz"', "…in the binary's own words: " + JSON.stringify(e && e.message));
     ok(e && e.code === "ENOENT", "…with the binary's ENOENT code, which callers branch on");
+    ok(e && e.errno === -2 && e.path === "no-such-cmd-xyz" && e.syscall === undefined, "…and errno -2 and the path, with no syscall, as the binary reports a PATH miss");
+    // A path is not a PATH lookup, and Bun reports it as the posix_spawn failure.
+    let pe = null;
+    try { B[api](["./no-such-script.sh"]); } catch (err) { pe = err; }
+    ok(pe && pe.message === "ENOENT: no such file or directory, posix_spawn './no-such-script.sh'" && pe.syscall === "posix_spawn" && pe.errno === -2 && pe.path === "./no-such-script.sh", "Bun." + api + "() of a missing path throws the binary's posix_spawn ENOENT: " + JSON.stringify(pe && pe.message));
+    // The lookup is the child's: its PATH from opts.env.
+    let pathErr = null;
+    try { B[api](["sh", "-c", "exit 0"], { env: { PATH: "/nowhere" } }); } catch (err) { pathErr = err; }
+    ok(pathErr && /Executable not found in \$PATH: "sh"/.test(pathErr.message), "…and a bare name is looked up on the child's PATH (opts.env.PATH), not the caller's");
   }
   // A real path still spawns; the check must not become a PATH-only check.
   const okRun = B.spawnSync(["/bin/sh", "-c", "exit 0"]);
