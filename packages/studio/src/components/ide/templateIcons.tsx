@@ -37,6 +37,8 @@ import tanstackLogo from "@/assets/tanstack-logo.png";
 import vitestLogo from "@/assets/vitest-logo.jpg";
 // Bun ships an official brand SVG (bun.com/logo.svg); bundle it the same way.
 import bunLogo from "@/assets/bun-logo.svg";
+// Hamur's mark, the favicon of hamur.dev; bundled the same way.
+import hamurLogo from "@/assets/hamur-logo.svg";
 
 type IconProps = { className?: string };
 
@@ -334,6 +336,7 @@ const ICONS: Record<string, (p: IconProps) => React.ReactElement> = {
   hono: Badge({ text: "h", bg: "#ff5b11" }),
   h3: Badge({ text: "H3", bg: "#eab308", fg: "#000" }),
   bun: ImgIcon(bunLogo, "Bun"),
+  hamur: ImgIcon(hamurLogo, "Hamur"),
   three: ThreeIcon,
   gsap: Badge({ text: "GS", bg: "#0ae448", fg: "#0e100f" }),
   node: (p) => <NodeIcon className={p.className} />,
