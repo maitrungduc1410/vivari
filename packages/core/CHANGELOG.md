@@ -2,6 +2,12 @@
 
 From 1.1.0 on, entries are generated from [changesets](https://github.com/changesets/changesets). `@vivari/core` and `@vivari/react` are released together under the same version.
 
+## 1.10.0
+
+### Minor Changes
+
+- [`d0d5ec6`](https://github.com/maitrungduc1410/vivari/commit/d0d5ec66958fb401787ff0ffd8840913ab859be0) Thanks [@maitrungduc1410](https://github.com/maitrungduc1410)! - The VM's `sh` now expands words like a POSIX shell: `$VAR` and the `${...}` operators, `$?`, positional parameters, `$(...)` and backticks, field splitting and globs. A `#` inside quotes or a word no longer starts a comment, and backslash escapes work. This reaches every `npm run` script, `child_process` with `shell: true`, and `Bun.$`. Also fixes `node -e code a b`, which treated `a` as a script path.
+
 ## 1.9.0
 
 ### Minor Changes
