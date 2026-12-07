@@ -2,6 +2,14 @@
 
 From 1.1.0 on, entries are generated from [changesets](https://github.com/changesets/changesets). `@vivari/core` and `@vivari/react` are released together under the same version.
 
+## 1.10.1
+
+### Patch Changes
+
+- [`3b0cfb0`](https://github.com/maitrungduc1410/vivari/commit/3b0cfb0890cb56b991382702bf53d69d40dad532) Thanks [@maitrungduc1410](https://github.com/maitrungduc1410)! - `Bun.serve` HTML routes with `development.hmr` now live-reload the page on an edit, over a WebSocket at `/_bun/hmr` (module state is not kept and `import.meta.hot` is still undefined). `server.requestIP(req)` returns the peer of the socket the request came in on, `{ address, family, port }`, instead of `null`, and `null` only for a `Request` the server did not receive.
+
+- [`d129244`](https://github.com/maitrungduc1410/vivari/commit/d1292441bdc745860199c730e5bf3a96a789c4ae) Thanks [@maitrungduc1410](https://github.com/maitrungduc1410)! - `sh` applies redirects left to right like POSIX (`>&2`, `1>&2`, `2>&1 > f`), builtins honour redirects and pipes (`: > f`, `pwd | cat`), and `process.chdir` throws Node's `ENOENT`/`ENOTDIR` for a missing directory, so `cd nope || …` takes the right branch.
+
 ## 1.10.0
 
 ### Minor Changes
