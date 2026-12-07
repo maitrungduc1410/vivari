@@ -2,6 +2,12 @@
 
 From 1.1.0 on, entries are generated from [changesets](https://github.com/changesets/changesets). `@vivari/core` and `@vivari/react` are released together under the same version.
 
+## 1.10.2
+
+### Patch Changes
+
+- [`a7e2f27`](https://github.com/maitrungduc1410/vivari/commit/a7e2f270ad159be89d98a6ca9a88424b1759a322) Thanks [@maitrungduc1410](https://github.com/maitrungduc1410)! - `Bun.serve`'s server has `timeout(request, seconds)`, which sets the idle timer of the request's socket, as in Bun. Hamur's dev server calls it before streaming `/_hamur/logs`, which answered 500 without it.
+
 ## 1.10.1
 
 ### Patch Changes
