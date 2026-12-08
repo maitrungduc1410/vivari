@@ -621,6 +621,31 @@ export function createRuntime({
   const EventEmitter = nodeModules.require("events");
   const util = nodeModules.require("util");
   const fs = nodeModules.require("fs");
+
+  // ---- process.loadEnvFile --------------------------------------------------
+  // Node 24's API, and the second caller of the SAME parser util.parseEnv exposes:
+  // upstream both sit on one Dotenv, so a project cannot get one answer from its own
+  // .env parse and another from the runtime. Returns undefined, and a variable already
+  // present in process.env WINS over the file — Node's rule, and the reason a secret
+  // passed through the dev-server environment keeps working when the file also has it.
+  process.loadEnvFile = (file = ".env") => {
+    const url = nodeModules.require("url");
+    let spec;
+    if (typeof file === "string") {
+      spec = file;
+    } else if (Buffer.isBuffer(file)) {
+      spec = file.toString();
+    } else if (file instanceof url.URL) {
+      spec = url.fileURLToPath(file);
+    } else {
+      const received = file === null ? "null" : `type ${typeof file} (${String(file)})`;
+      const err = new TypeError('The "path" argument must be of type string or an instance of Buffer or URL. Received ' + received);
+      err.code = "ERR_INVALID_ARG_TYPE";
+      throw err;
+    }
+    const parsed = util.parseEnv(fs.readFileSync(path.resolve(process.cwd(), spec), "utf8"));
+    for (const key of Object.keys(parsed)) if (!(key in process.env)) process.env[key] = parsed[key];
+  };
   const stream = nodeModules.require("stream");
   const streamPromises = nodeModules.require("stream/promises");
   const stringDecoder = nodeModules.require("string_decoder");

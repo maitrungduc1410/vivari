@@ -367,11 +367,13 @@ function ignorableFlag(name) {
   return false;
 }
 
-// \`--env-file[=path]\` / \`--env-file-if-exists\`: load KEY=VALUE lines into
-// process.env. A minimal .env parser (blank/#-comment lines skipped, optional
-// leading \`export \`, surrounding single/double quotes stripped). Like Node and
-// dotenv, an already-defined variable is NOT overridden. Missing file: throw for
-// --env-file, silently skip for --env-file-if-exists.
+// \`--env-file[=path]\` / \`--env-file-if-exists\`: load a .env file into process.env.
+// Parsed by \`node:util.parseEnv\` — the SAME parser Node's own --env-file uses, and the
+// same one util.parseEnv exposes to a project — instead of a hand-written reader whose
+// rules disagreed with it (this one had no inline comments, no multi-line quoted values,
+// no \\n unescaping, and stripped quotes only when they were on both ends). An already
+// defined variable is NOT overridden. Missing file: throw for --env-file, silently skip
+// for --env-file-if-exists.
 function loadEnvFile(file, optional) {
   const abs = file[0] === '/' ? file : path.resolve(process.cwd(), file);
   let txt;
@@ -381,18 +383,9 @@ function loadEnvFile(file, optional) {
     process.stderr.write('node: --env-file ' + file + ': ' + ((e && e.code) || (e && e.message) || e) + '\\n');
     process.exit(9);
   }
-  for (let line of txt.split(/\\r?\\n/)) {
-    line = line.trim();
-    if (!line || line[0] === '#') continue;
-    if (line.slice(0, 7) === 'export ') line = line.slice(7).trim();
-    const eq = line.indexOf('=');
-    if (eq <= 0) continue;
-    const key = line.slice(0, eq).trim();
-    let val = line.slice(eq + 1).trim();
-    if (val.length >= 2 && ((val[0] === '"' && val[val.length - 1] === '"') || (val[0] === "'" && val[val.length - 1] === "'"))) {
-      val = val.slice(1, -1);
-    }
-    if (!(key in process.env)) process.env[key] = val;
+  const parsed = require('node:util').parseEnv(txt);
+  for (const key of Object.keys(parsed)) {
+    if (!(key in process.env)) process.env[key] = parsed[key];
   }
 }
 
