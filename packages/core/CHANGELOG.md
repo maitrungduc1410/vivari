@@ -2,6 +2,12 @@
 
 From 1.1.0 on, entries are generated from [changesets](https://github.com/changesets/changesets). `@vivari/core` and `@vivari/react` are released together under the same version.
 
+## 1.13.1
+
+### Patch Changes
+
+- [`c399c3b`](https://github.com/maitrungduc1410/vivari/commit/c399c3bd14fc1ea811fa7fa336e966f1a87a26e7) Thanks [@maitrungduc1410](https://github.com/maitrungduc1410)! - Runtime: `util.parseEnv` now matches Node on the cases a fuzz against Node found: an indented `#` line after an unquoted value is a comment, keys are ordered by code point (UTF-8 byte order) rather than UTF-16 code unit, and the result is a null-prototype object that keeps `__proto__` as an ordinary key. `node --env-file` given several files now lets the later file win between files, as Node does, while the starting environment still wins over all of them.
+
 ## 1.13.0
 
 ### Minor Changes
