@@ -371,10 +371,14 @@ function ignorableFlag(name) {
 // Parsed by \`node:util.parseEnv\` — the SAME parser Node's own --env-file uses, and the
 // same one util.parseEnv exposes to a project — instead of a hand-written reader whose
 // rules disagreed with it (this one had no inline comments, no multi-line quoted values,
-// no \\n unescaping, and stripped quotes only when they were on both ends). An already
-// defined variable is NOT overridden. Missing file: throw for --env-file, silently skip
-// for --env-file-if-exists.
+// no \\n unescaping, and stripped quotes only when they were on both ends). A variable
+// the process STARTED with is not overridden, but between files the later one wins
+// (\`--env-file=a --env-file=b\` takes b's value), which is Node's order: it merges the
+// files first and applies the result under the environment. Missing file: throw for
+// --env-file, silently skip for --env-file-if-exists.
+let envBeforeFiles = null;
 function loadEnvFile(file, optional) {
+  if (!envBeforeFiles) envBeforeFiles = new Set(Object.keys(process.env));
   const abs = file[0] === '/' ? file : path.resolve(process.cwd(), file);
   let txt;
   try { txt = require('fs').readFileSync(abs, 'utf8'); }
@@ -385,7 +389,7 @@ function loadEnvFile(file, optional) {
   }
   const parsed = require('node:util').parseEnv(txt);
   for (const key of Object.keys(parsed)) {
-    if (!(key in process.env)) process.env[key] = parsed[key];
+    if (!envBeforeFiles.has(key)) process.env[key] = parsed[key];
   }
 }
 

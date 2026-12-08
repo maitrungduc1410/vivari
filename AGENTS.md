@@ -778,6 +778,8 @@ Triage is a grep, and it belongs next to any report about a missing Node API: `g
 
 `process.loadEnvFile` and `node --env-file` were the same gap and the same parser (the CLI had a second, weaker reader of its own), so one port closed all three, and `spike-util-parseenv.mjs` holds them.
 
+**A port with an oracle beside it gets fuzzed against the oracle, not only checked against vectors.** The first version passed every hand-written vector, each diffed against host Node, and still differed from Node in four ways that 200,000 random inputs found in seconds: an indented `#` after an unquoted value read as a key, keys sorted by UTF-16 code unit instead of UTF-8 byte, an ordinary object where Node returns a null-prototype one, and `__proto__=x` dropped where Node keeps it. The last two were pinned by the spike as Node's behaviour in checks that never asked Node. Vectors are written by someone who already believes they understand the rules, so they test that belief; generated input does not share it.
+
 ### The guest realm is an ENGINE, not just a list of globals — and `typeof Error.captureStackTrace === "function"` is true on Firefox
 
 `realm.js` answers "what can the guest see", and for a long time that was taken to be the whole question. It is not. A guest can find all 141 of a real node's globals present and correct and still die on its first `require`, because the thing underneath them is **SpiderMonkey and not V8**, and a large part of npm is written against V8 extensions as if they were the language.

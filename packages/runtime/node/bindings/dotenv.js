@@ -22,9 +22,8 @@
 //   - the returned object is built from a std::map upstream, so its enumeration order is
 //     the byte-sorted key order rather than the file's.
 //
-// The only deliberate deviation is that we build a plain object exactly as Node does:
-// assigning `__proto__` on it is a no-op, which is why `__proto__=x` yields no own key
-// and cannot pollute anything.
+// The result is a NULL-PROTOTYPE object, as Node's is, so `__proto__=x` is an ordinary
+// own key (`{ __proto__: "x" }`) and cannot pollute anything.
 
 /**
  * Parse the content of a `.env` file, the way `util.parseEnv` and `node --env-file` do.
@@ -106,7 +105,8 @@ export function parseEnv(content) {
         // (`A="oops` is `"oops`), and the next line still parses.
         const end = endOfLine(src, i);
         store.set(key, src.slice(i, end));
-        i = end + 1;
+        // Node takes this through its unquoted path, which trims what follows (see below).
+        i = skipSpaces(src, end);
         continue;
       }
       store.set(key, src.slice(i + 1, close));
@@ -122,20 +122,33 @@ export function parseEnv(content) {
       const hash = value.indexOf("#");
       if (hash !== -1) value = value.slice(0, hash);
       store.set(key, trimSpaces(value));
-      i = end + 1;
+      // Node trims the remaining content after an unquoted value (the quoted branches do
+      // not), so leading whitespace on the next line is skipped and an indented `#` line
+      // is a comment. After a quoted value the same line is a key named `#...`.
+      i = skipSpaces(src, end);
     }
   }
 
-  // Upstream this object comes out of a std::map, so it is enumerated in byte-sorted key
-  // order, not in file order. Consumers do diff Object.keys, so match it.
-  const out = {};
-  for (const k of [...store.keys()].sort()) {
-    // Assignment, not defineProperty: Node sets the property on a plain object, and for
-    // `__proto__` that is a no-op (no own key, no pollution).
-    if (k === "__proto__") continue;
+  // Upstream this object comes out of a std::map<std::string>, so it is enumerated in
+  // UTF-8 BYTE order, not in file order. That is code point order, which is not what
+  // Array#sort gives: it compares UTF-16 code units, and puts an astral character
+  // (a surrogate pair, 0xD800+) before U+E000-U+FFFF where UTF-8 puts it after.
+  const out = Object.create(null);
+  for (const k of [...store.keys()].sort(compareCodePoints)) {
     out[k] = store.get(k);
   }
   return out;
+}
+
+function compareCodePoints(a, b) {
+  const x = [...a];
+  const y = [...b];
+  const n = Math.min(x.length, y.length);
+  for (let i = 0; i < n; i++) {
+    const d = x[i].codePointAt(0) - y[i].codePointAt(0);
+    if (d !== 0) return d;
+  }
+  return x.length - y.length;
 }
 
 /** Node's trim_spaces: space, tab and newline — never \r (removed up front). */

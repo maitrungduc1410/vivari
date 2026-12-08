@@ -93,6 +93,16 @@ const VECTORS = [
   ["A-B=1", { "A-B": "1" }],
   ["A B=1", { "A B": "1" }],
   ["\uFEFFA=1", { "\uFEFFA": "1" }],
+  // After an UNQUOTED value Node trims what follows, so an indented "#" line is a
+  // comment. After a quoted value it does not, and the same line is a key named "#c".
+  // An unterminated quote goes through the unquoted path and trims too.
+  ["A=1\n  # c=2", { A: "1" }],
+  ["A=1\n\t#c=2", { A: "1" }],
+  ['A="x"\n  #c=2', { "#c": "2", A: "x" }],
+  ["A='x\n  #c=2", { A: "'x" }],
+  // Keys come out in UTF-8 byte order (std::map<std::string>), which is code point order:
+  // an astral character sorts AFTER U+FF01, where Array#sort would put it before.
+  ["\u{1F600}=1\n\uFF01=2", { "\uFF01": "2", "\u{1F600}": "1" }],
 ];
 
 const oracle = typeof nodeUtil.parseEnv === "function" ? nodeUtil.parseEnv : null;
@@ -113,10 +123,14 @@ console.log("== the object Node returns ==");
   // file order. A consumer that diffs Object.keys sees the difference.
   const o = parseEnv("B=2\nA=1\nC=3");
   ok(JSON.stringify(Object.keys(o)) === '["A","B","C"]', "keys are enumerated in sorted order, like Node", Object.keys(o));
-  ok(Object.getPrototypeOf(o) === Object.prototype, "plain object, so a consumer can spread it");
+  ok(Object.getPrototypeOf(o) === null, "a null-prototype object, like Node's");
+  if (oracle) ok(Object.getPrototypeOf(oracle("A=1")) === null, "  and the host's is one too");
+  // On a null-prototype object `__proto__` is an ordinary key, so it is KEPT, and nothing
+  // is polluted. An earlier version dropped it and asserted that Node does too, without
+  // asking Node: it does not.
   const proto = parseEnv("__proto__=p");
-  ok(Object.keys(proto).length === 0, "__proto__=p yields no key, as it does on Node", Object.keys(proto));
-  ok(Object.getPrototypeOf(proto) === Object.prototype, "and does not change the result's prototype");
+  ok(JSON.stringify(Object.keys(proto)) === '["__proto__"]' && proto.__proto__ === "p", "__proto__=p is an own key", Object.keys(proto));
+  if (oracle) ok(JSON.stringify(Object.entries(oracle("__proto__=p"))) === JSON.stringify(Object.entries(proto)), "  same as the host parser");
   ok(({}).p === undefined, "and pollutes nothing");
 }
 
@@ -190,6 +204,19 @@ const run = async (argv, env) => {
   ok(v.exported === "7", "--env-file honours the export prefix", v.exported);
   ok(v.empty === "", "--env-file keeps an empty value", v.empty);
   ok(v.dollar === DOLLAR, "--env-file does not expand variables", v.dollar);
+}
+
+{
+  // Several files: the LATER file wins between files, and the starting environment wins
+  // over all of them (measured on host Node). The shim used to let the first file win.
+  k.writeFile("/t/a.env", "ORDER=a\nONLY_A=1\nPRESET=file\n");
+  k.writeFile("/t/b.env", "ORDER=b\nPRESET=file\n");
+  const CLI = "console.log('VV' + JSON.stringify({ order: process.env.ORDER, onlyA: process.env.ONLY_A, preset: process.env.PRESET }));";
+  const r = await run(["--env-file=/t/a.env", "--env-file-if-exists=/t/b.env", "-e", CLI], { PATH: "/bin", PRESET: "env" });
+  const v = r.value || {};
+  ok(v.order === "b", "with two --env-file flags the later file wins", v.order);
+  ok(v.onlyA === "1", "and a key only the first file has is still set", v.onlyA);
+  ok(v.preset === "env", "and the starting environment still wins over both", v.preset);
 }
 
 console.log(failed === 0 ? "\nall passed" : "\n" + failed + " check(s) failed");
