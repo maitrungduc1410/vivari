@@ -315,13 +315,16 @@ export function createFsBinding({ sys: rawSys, process }) {
       }
     },
     writeFileUtf8(path, data, flags, mode) {
-      const fd = sys.open(path, flags, mode);
+      // fs.writeFileSync(fd, string), as FileHandle.writeFile calls it, passes an fd:
+      // write to it, as Node does, instead of opening a file named after it.
+      const isFd = typeof path === "number";
+      const fd = isFd ? path : sys.open(path, flags, mode);
       try {
         const bytes = textEncoder.encode(data);
         let off = 0;
         while (off < bytes.length) off += sys.fdWrite(fd, bytes.subarray(off), -1);
       } finally {
-        sys.close(fd);
+        if (!isFd) sys.close(fd);
       }
       return undefined;
     },

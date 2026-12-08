@@ -2171,6 +2171,11 @@ export function createRuntime({
   // exactly this to exec the package-manager version it just downloaded
   // (`require('module').runMain(binPath)`).
   Module.runMain = (entry) => moduleSystem.runMain(entry);
+  // process.getBuiltinModule(id) (Node 22.3): a builtin by id, or undefined for anything
+  // else. Nitro 3, which Nuxt 5 runs on, reaches node:fs and node:url through it, and
+  // without it every page answered 500 ("process.getBuiltinModule is not a function").
+  const requireBuiltin = moduleSystem.makeRequire("/");
+  process.getBuiltinModule = (id) => (Module.isBuiltin(id) ? requireBuiltin(id) : undefined);
   // V8 compile-cache hooks: no-ops here (no persistent code cache in the
   // sandbox). Callers guard with `?.`/`if`, but expose them so they don't throw.
   Module.enableCompileCache = () => ({ status: 0 });
