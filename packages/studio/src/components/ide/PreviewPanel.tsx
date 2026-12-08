@@ -17,6 +17,7 @@ import {
   ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import { useIde } from "./useIde";
+import { TAB_STRIP, TabSeparator, onTabStripWheel, tabClass } from "./tabStyle";
 import { phaseLabel, type RunPhase } from "@/vv/run-phase";
 import type { PreviewTab } from "@/vv/controller";
 
@@ -116,10 +117,11 @@ export function PreviewPanel() {
   return (
     <div className="flex h-full flex-col bg-sidebar">
       {/* tab strip */}
-      <div className="flex h-8 shrink-0 items-stretch border-b bg-[#f3f3f3] dark:bg-[#181818]">
-        <div className="flex flex-1 items-stretch overflow-x-auto">
-          {tabs.map((t) => {
+      <div className={cn("flex h-8 shrink-0 items-stretch bg-strip", TAB_STRIP)}>
+        <div onWheel={onTabStripWheel} className="vv-tabs-scroll flex flex-1 items-stretch overflow-x-auto">
+          {tabs.map((t, i) => {
             const isActive = t.id === snap.activePreviewId;
+            const prevActive = i > 0 && tabs[i - 1].id === snap.activePreviewId;
             return (
               <ContextMenu key={t.id}>
                 <ContextMenuTrigger className="contents">
@@ -127,10 +129,11 @@ export function PreviewPanel() {
                     title={tabTitle(t)}
                     onClick={() => c.activatePreviewTab(t.id)}
                     className={cn(
-                      "group flex cursor-pointer items-center gap-1.5 border-r px-3 text-xs",
-                      isActive ? "bg-sidebar text-foreground" : "bg-[#f3f3f3] text-muted-foreground hover:text-foreground dark:bg-[#181818]",
+                      "group gap-1.5 px-3",
+                      tabClass(isActive, "[--tab-bg:var(--sidebar)]"),
                     )}
                   >
+                    <TabSeparator show={i > 0 && !isActive && !prevActive} />
                     <Globe className="size-3.5 shrink-0 opacity-70" />
                     <span className="max-w-32 truncate">{tabTitle(t)}</span>
                     <button
@@ -215,7 +218,7 @@ export function PreviewPanel() {
           below when open. All preview iframes stay mounted so each tab keeps its
           state + HMR socket; the DevTools iframe remounts (key) on re-attach. */}
       <ResizablePanelGroup orientation="vertical" className="min-h-0 flex-1">
-        <ResizablePanel id="preview-body" className="relative overflow-hidden bg-white dark:bg-[#1e1e1e]">
+        <ResizablePanel id="preview-body" className="relative overflow-hidden bg-panel">
           {tabs.map((t) => (
             <PreviewFrame
               key={t.id}
@@ -246,7 +249,7 @@ export function PreviewPanel() {
         </ResizablePanel>
         {snap.devtoolsOpen && (
           <>
-            <ResizableHandle />
+            <ResizableHandle variant="hairline" />
             <ResizablePanel id="preview-devtools" defaultSize="45%" minSize="15%" className="bg-white dark:bg-[#292a2d]">
               <iframe
                 key={snap.devtoolsNonce}

@@ -31,8 +31,10 @@ function ActBtn({
         // buttons that announce as "button".
         aria-label={label}
         className={cn(
-          "flex h-12 w-12 items-center justify-center border-l-2 border-transparent text-muted-foreground transition-colors hover:text-foreground",
-          active && "border-l-primary text-foreground",
+          "flex size-10 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-black/[0.05] hover:text-foreground dark:hover:bg-white/[0.06]",
+          // VS Code marks the open view with a filled square, not an edge bar. `active`
+          // is false while the sidebar is collapsed (⌘B), so nothing stays lit then.
+          active && "bg-black/[0.09] text-foreground hover:bg-black/[0.09] dark:bg-white/[0.1] dark:hover:bg-white/[0.1]",
         )}
       >
         {children}
@@ -57,7 +59,7 @@ export function ActivityBar() {
   };
   const shown = (view: View) => snap.activeView === view && !snap.sidebarCollapsed;
   return (
-    <div className="flex w-12 shrink-0 flex-col items-center border-r bg-sidebar py-1">
+    <div className="flex w-12 shrink-0 flex-col items-center gap-1 bg-shell py-1">
       <ActBtn label="Workspace" active={shown("explorer")} onClick={() => select("explorer")}>
         <Files className="size-5" />
       </ActBtn>
@@ -97,7 +99,7 @@ function ThemeToggle() {
         <TooltipTrigger
           render={
             <DropdownMenuTrigger
-              className="mt-auto flex h-12 w-12 items-center justify-center border-l-2 border-transparent text-muted-foreground transition-colors hover:text-foreground data-[popup-open]:text-foreground"
+              className="mt-auto flex size-10 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-black/[0.05] hover:text-foreground data-[popup-open]:bg-black/[0.09] data-[popup-open]:text-foreground dark:hover:bg-white/[0.06] dark:data-[popup-open]:bg-white/[0.1]"
               aria-label="Toggle theme"
             />
           }

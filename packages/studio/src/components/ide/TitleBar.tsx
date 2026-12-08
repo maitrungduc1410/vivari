@@ -51,7 +51,7 @@ function LayoutToggle({
 export function TitleBar() {
   const { c, snap } = useIde();
   return (
-    <div className="flex h-10 shrink-0 items-center gap-3 border-b bg-sidebar pr-2 pl-3 text-sm">
+    <div className="flex h-10 shrink-0 items-center gap-3 bg-shell pr-2 pl-3 text-sm">
       <button
         className="flex shrink-0 items-center gap-2 font-semibold"
         onClick={() => c.goHome()}

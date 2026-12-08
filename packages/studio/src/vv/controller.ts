@@ -338,7 +338,7 @@ function esbuildLabel(p: ProcMem): string {
 }
 
 const TERM_THEME_DARK = {
-  background: "#181818",
+  background: "#191a1b",
   foreground: "#cccccc",
   cursor: "#aeafad",
   selectionBackground: "#264f78",
@@ -365,7 +365,26 @@ const TERM_THEME_LIGHT = {
 
 type UiTheme = "light" | "dark";
 const termThemeFor = (t: UiTheme) => (t === "light" ? TERM_THEME_LIGHT : TERM_THEME_DARK);
-const monacoThemeFor = (t: UiTheme) => (t === "light" ? "vs" : "vs-dark");
+const monacoThemeFor = (t: UiTheme) => (t === "light" ? "vs" : "vv-dark");
+
+// `vs-dark` with the editor surface on the studio's dark palette (#121314, the
+// `--surface-editor` token in index.css), so the code area is the darkest pane
+// and matches its active tab. Monaco themes are global, so defining it once per
+// Monaco instance is enough; every import site calls this before creating.
+function defineMonacoThemes(monaco: typeof import("monaco-editor")) {
+  monaco.editor.defineTheme("vv-dark", {
+    base: "vs-dark",
+    inherit: true,
+    rules: [],
+    colors: {
+      "editor.background": "#121314",
+      "editorGutter.background": "#121314",
+      "minimap.background": "#121314",
+      "editorStickyScroll.background": "#121314",
+      "diffEditor.unchangedRegionBackground": "#191a1b",
+    },
+  });
+}
 
 /**
  * The one node every Monaco editor here reparents its overflowing widgets into
@@ -1234,6 +1253,7 @@ export class IdeController {
     };
     const monaco = await import("monaco-editor");
     this.monaco = monaco;
+    defineMonacoThemes(monaco);
     this.configureLanguageService(monaco);
     this.wireGoToDefinition(monaco);
     this.editor = monaco.editor.create(el, {
@@ -2079,6 +2099,7 @@ export class IdeController {
   ): Promise<CellEditorSlot | null> {
     const monaco = this.monaco ?? (await import("monaco-editor"));
     this.monaco ??= monaco;
+    defineMonacoThemes(monaco);
     // The one benign null: the cell was deleted while Monaco was loading, so
     // there is nothing to build. Everything else throws and is reported by the
     // wrapper in makeNotebook.
@@ -2129,6 +2150,7 @@ export class IdeController {
     const abs = diffTargetOf(id);
     const monaco = this.monaco ?? (await import("monaco-editor"));
     this.monaco = monaco;
+    defineMonacoThemes(monaco);
     // One diff editor instance, rebound per mount. Dispose the previous editor +
     // its throwaway models so we don't leak on every open.
     this.disposeDiffEditor();

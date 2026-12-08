@@ -487,55 +487,78 @@ export function Explorer() {
           automatic minimum, so a tall tree grows the ScrollArea past the sidebar
           instead of scrolling inside it — the rows below the fold become unreachable
           and nothing ever sticks (the viewport is only a scrollport once it's capped). */}
-      <ScrollArea className="min-h-0 flex-1">
-        <div
-          ref={treeRef}
-          className="relative min-h-full pb-4 outline-none"
-          tabIndex={0}
-          {...dropProps(active?.rootPath ?? null, "__area__")}
-        >
-          {/* The area drag-over tint is an OVERLAY, not this container's background:
-              the rows above it are opaquely `bg-sidebar` (parked ones have to be), so a
-              background tint only showed through in the gaps and read as stripes. Above
-              the sticky ramp, below the scrollbar, and never a pointer target. */}
-          {dragOver === "__area__" && <div className="pointer-events-none absolute inset-0 z-[25] bg-accent/30" />}
-          {snap.workspaceFolders.length === 0 ? (
-            <div className="px-3 py-2 text-xs text-muted-foreground">
-              No folder open. Go <button className="text-foreground underline" onClick={() => c.goHome()}>Home</button> to create or open a project.
-            </div>
-          ) : (
-            snap.workspaceFolders.map((f) => {
-              const open = expanded.has(f.rootPath);
-              return (
-                <div key={f.id}>
-                  <RowMenu abs={f.rootPath} isDir destDir={f.rootPath} folderId={f.id} c={c} canPaste={snap.clipboard != null} isRoot stickyDepth={0}
-                    onContextMenuOpen={() => c.setActiveFolder(f.id)}
-                    onCopy={() => c.copyEntry(f.rootPath)} onCut={() => c.cutEntry(f.rootPath)}
-                    onOpen={() => toggle(f.rootPath)} onRename={() => { /* roots aren't renamed */ }} onDelete={() => c.closeFolder(f.id)}
-                    onNewFile={() => startCreate(f.rootPath, "file")} onNewFolder={() => startCreate(f.rootPath, "folder")}>
-                    <div
-                      title={f.name}
-                      {...dropProps(f.rootPath, f.id)}
-                      className={cn(
-                        "flex w-full cursor-pointer items-center gap-1 pl-2 text-left text-[11px] font-semibold uppercase tracking-wide",
-                        dragOver === f.id
-                          ? "bg-accent/80 text-foreground ring-1 ring-inset ring-primary"
-                          : snap.activeFolderId === f.id ? "text-foreground" : "text-muted-foreground hover:text-foreground",
-                      )}
-                      style={{ height: ROW_H }}
-                      onClick={() => { treeRef.current?.focus({ preventScroll: true }); c.setActiveFolder(f.id); toggle(f.rootPath); }}
-                    >
-                      {open ? <ChevronDown className="size-3.5 shrink-0" /> : <ChevronRight className="size-3.5 shrink-0" />}
-                      <span className="truncate">{f.name}</span>
-                    </div>
-                  </RowMenu>
-                  {open && renderChildren(f.rootPath, 1, f.id)}
+      {/* Right-clicking empty space opens the workspace menu (VS Code's), scoped to the
+          active root. It nests safely around the per-row menus: a row's trigger calls
+          `stopEvent` on its contextmenu, so this outer trigger never sees that click. */}
+      <ContextMenu>
+        <ContextMenuTrigger className="flex min-h-0 flex-1 flex-col" onContextMenu={() => treeRef.current?.focus({ preventScroll: true })}>
+          <ScrollArea className="min-h-0 flex-1">
+            <div
+              ref={treeRef}
+              className="relative min-h-full pb-4 outline-none"
+              tabIndex={0}
+              {...dropProps(active?.rootPath ?? null, "__area__")}
+            >
+              {/* The area drag-over tint is an OVERLAY, not this container's background:
+                  the rows above it are opaquely `bg-sidebar` (parked ones have to be), so a
+                  background tint only showed through in the gaps and read as stripes. Above
+                  the sticky ramp, below the scrollbar, and never a pointer target. */}
+              {dragOver === "__area__" && <div className="pointer-events-none absolute inset-0 z-[25] bg-accent/30" />}
+              {snap.workspaceFolders.length === 0 ? (
+                <div className="px-3 py-2 text-xs text-muted-foreground">
+                  No folder open. Go <button className="text-foreground underline" onClick={() => c.goHome()}>Home</button> to create or open a project.
                 </div>
-              );
-            })
-          )}
-        </div>
-      </ScrollArea>
+              ) : (
+                snap.workspaceFolders.map((f) => {
+                  const open = expanded.has(f.rootPath);
+                  return (
+                    <div key={f.id}>
+                      <RowMenu abs={f.rootPath} isDir destDir={f.rootPath} folderId={f.id} c={c} canPaste={snap.clipboard != null} isRoot stickyDepth={0}
+                        onContextMenuOpen={() => c.setActiveFolder(f.id)}
+                        onCopy={() => c.copyEntry(f.rootPath)} onCut={() => c.cutEntry(f.rootPath)}
+                        onOpen={() => toggle(f.rootPath)} onRename={() => { /* roots aren't renamed */ }} onDelete={() => c.closeFolder(f.id)}
+                        onNewFile={() => startCreate(f.rootPath, "file")} onNewFolder={() => startCreate(f.rootPath, "folder")}>
+                        <div
+                          title={f.name}
+                          {...dropProps(f.rootPath, f.id)}
+                          className={cn(
+                            "flex w-full cursor-pointer items-center gap-1 pl-2 text-left text-[11px] font-semibold uppercase tracking-wide",
+                            dragOver === f.id
+                              ? "bg-accent/80 text-foreground ring-1 ring-inset ring-primary"
+                              : snap.activeFolderId === f.id ? "text-foreground" : "text-muted-foreground hover:text-foreground",
+                          )}
+                          style={{ height: ROW_H }}
+                          onClick={() => { treeRef.current?.focus({ preventScroll: true }); c.setActiveFolder(f.id); toggle(f.rootPath); }}
+                        >
+                          {open ? <ChevronDown className="size-3.5 shrink-0" /> : <ChevronRight className="size-3.5 shrink-0" />}
+                          <span className="truncate">{f.name}</span>
+                        </div>
+                      </RowMenu>
+                      {open && renderChildren(f.rootPath, 1, f.id)}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </ScrollArea>
+        </ContextMenuTrigger>
+        <ContextMenuContent className="w-56">
+          <ContextMenuItem disabled={!active} onClick={() => active && startCreate(active.rootPath, "file")}>New File…</ContextMenuItem>
+          <ContextMenuItem disabled={!active} onClick={() => active && startCreate(active.rootPath, "folder")}>New Folder…</ContextMenuItem>
+          <ContextMenuSeparator />
+          <ContextMenuItem disabled={!active} onClick={() => active && c.openTerminalIn(active.rootPath)}>Open in Integrated Terminal</ContextMenuItem>
+          <ContextMenuItem disabled={!active} onClick={() => active && c.copyPath(active.rootPath)}>Copy Path</ContextMenuItem>
+          <ContextMenuSeparator />
+          <ContextMenuItem disabled={!active || snap.clipboard == null} onClick={() => active && void c.pasteInto(active.rootPath)}>
+            Paste<ContextMenuShortcut>⌘V</ContextMenuShortcut>
+          </ContextMenuItem>
+          <ContextMenuSeparator />
+          <ContextMenuItem onClick={() => setChildren({})}>Refresh</ContextMenuItem>
+          <ContextMenuItem disabled={snap.workspaceFolders.length === 0} onClick={() => setExpanded(new Set())}>
+            Collapse Folders in Workspace
+          </ContextMenuItem>
+        </ContextMenuContent>
+      </ContextMenu>
 
       <AlertDialog open={confirmDelete != null} onOpenChange={(o) => { if (!o) setConfirmDelete(null); }}>
         <AlertDialogContent>

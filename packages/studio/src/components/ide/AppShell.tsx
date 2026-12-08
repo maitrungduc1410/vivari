@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, type ReactNode } from "react";
 import { useTheme } from "next-themes";
 import {
   ResizableHandle, ResizablePanel, ResizablePanelGroup,
@@ -124,23 +124,28 @@ export function AppShell() {
   }, [snap.projectTitle, snap.dirty.length]);
 
   return (
-    <div className="flex h-full w-full flex-col overflow-hidden text-foreground">
+    <div className="flex h-full w-full flex-col overflow-hidden bg-shell text-foreground">
       <TitleBar />
       <div className="flex min-h-0 flex-1">
         <ActivityBar />
-        <ResizablePanelGroup orientation="horizontal" className="min-h-0 flex-1">
+        {/* The panes float on the shell background with a small gap, as in VS Code's
+            newer layout. The gap between two panes IS the ResizableHandle (see
+            resizable.tsx), so only the outer edges need padding here. */}
+        <ResizablePanelGroup orientation="horizontal" className="min-h-0 flex-1 pr-1 pb-1">
           {!snap.sidebarCollapsed && (
             <>
               <ResizablePanel id="explorer" defaultSize="16%" minSize="10%" maxSize="30%">
-                {snap.activeView === "search" ? (
-                  <SearchPane />
-                ) : snap.activeView === "debug" ? (
-                  <DebugPanel />
-                ) : snap.activeView === "scm" ? (
-                  <SourceControlPanel />
-                ) : (
-                  <Explorer />
-                )}
+                <Pane>
+                  {snap.activeView === "search" ? (
+                    <SearchPane />
+                  ) : snap.activeView === "debug" ? (
+                    <DebugPanel />
+                  ) : snap.activeView === "scm" ? (
+                    <SourceControlPanel />
+                  ) : (
+                    <Explorer />
+                  )}
+                </Pane>
               </ResizablePanel>
               <ResizableHandle />
             </>
@@ -148,13 +153,13 @@ export function AppShell() {
           <ResizablePanel id="center" defaultSize="52%" minSize="25%">
             <ResizablePanelGroup orientation="vertical">
               <ResizablePanel id="editor" defaultSize="65%" minSize="20%">
-                <EditorGroup />
+                <Pane><EditorGroup /></Pane>
               </ResizablePanel>
               {!snap.panelCollapsed && (
                 <>
                   <ResizableHandle />
                   <ResizablePanel id="terminal" defaultSize="35%" minSize="10%">
-                    <TerminalPanel />
+                    <Pane><TerminalPanel /></Pane>
                   </ResizablePanel>
                 </>
               )}
@@ -164,7 +169,7 @@ export function AppShell() {
             <>
               <ResizableHandle />
               <ResizablePanel id="preview" defaultSize="32%">
-                <PreviewPanel />
+                <Pane><PreviewPanel /></Pane>
               </ResizablePanel>
             </>
           )}
@@ -179,6 +184,18 @@ export function AppShell() {
       {/* Full-screen blocking spinner while a shared link bootstraps (over the
           workspace, since a #share= link never lands on Home). */}
       {snap.shareLoading && <ShareLoadingOverlay />}
+    </div>
+  );
+}
+
+// One rounded card in the workbench. `overflow-hidden` clips each pane's own
+// background (and Monaco, xterm, the preview iframe) to the corners, and `isolate`
+// keeps whatever z-indexes live inside a pane from competing with the handles
+// between panes, so the z-index budget inside a pane starts from zero.
+function Pane({ children }: { children: ReactNode }) {
+  return (
+    <div data-slot="pane" className="isolate h-full overflow-hidden rounded-md border">
+      {children}
     </div>
   );
 }

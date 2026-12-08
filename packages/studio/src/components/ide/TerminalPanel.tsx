@@ -7,6 +7,7 @@ import SquareTerminal from "~icons/lucide/square-terminal";
 import { cn } from "@/lib/utils";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { useIde } from "./useIde";
+import { TAB_STRIP, TabSeparator, tabClass } from "./tabStyle";
 
 const PANEL_TABS = [
   { id: "console", label: "Console" },
@@ -37,23 +38,23 @@ export function TerminalPanel() {
   const shells = snap.terminals.filter((t) => t.kind === "shell");
 
   return (
-    <div className="flex h-full flex-col bg-white dark:bg-[#181818]">
+    <div className="flex h-full flex-col bg-panel">
       {/* panel tab strip */}
-      <div className="flex h-8 shrink-0 items-center border-b pr-2">
-        <div className="flex flex-1 items-stretch">
-          {PANEL_TABS.map((tab) => {
+      <div className={cn("flex h-8 shrink-0 items-center bg-strip pr-2", TAB_STRIP)}>
+        <div className="flex flex-1 items-stretch self-stretch">
+          {PANEL_TABS.map((tab, i) => {
             const active = tab.id === snap.panelTab;
+            const prevActive = i > 0 && PANEL_TABS[i - 1].id === snap.panelTab;
             return (
               <button
                 key={tab.id}
                 onClick={() => c.setPanelTab(tab.id)}
                 className={cn(
-                  "flex items-center border-b-2 px-3 text-xs font-medium uppercase tracking-wide transition-colors",
-                  active
-                    ? "border-primary text-foreground"
-                    : "border-transparent text-muted-foreground hover:text-foreground",
+                  "px-3 font-medium uppercase tracking-wide",
+                  tabClass(active, "[--tab-bg:var(--surface-panel)]"),
                 )}
               >
+                <TabSeparator show={i > 0 && !active && !prevActive} />
                 {tab.label}
                 {tab.id === "ports" && snap.ports.length > 0 && (
                   <span className="ml-1.5 rounded bg-muted px-1 text-[10px] leading-4 text-muted-foreground">
@@ -117,7 +118,7 @@ export function TerminalPanel() {
                 ))}
               </div>
             </ResizablePanel>
-            <ResizableHandle />
+            <ResizableHandle variant="hairline" />
             <ResizablePanel id="term-list" defaultSize="20%" minSize="10%" maxSize="45%">
               <ul className="h-full overflow-y-auto border-l bg-sidebar py-1 text-xs">
                 {shells.map((t) => {

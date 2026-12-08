@@ -16,6 +16,10 @@
     --color-sidebar-primary: var(--sidebar-primary);
     --color-sidebar-foreground: var(--sidebar-foreground);
     --color-sidebar: var(--sidebar);
+    --color-shell: var(--shell);
+    --color-editor: var(--surface-editor);
+    --color-panel: var(--surface-panel);
+    --color-strip: var(--surface-strip);
     --color-chart-5: var(--chart-5);
     --color-chart-4: var(--chart-4);
     --color-chart-3: var(--chart-3);
@@ -81,6 +85,15 @@
     --sidebar-accent-foreground: oklch(0.205 0 0);
     --sidebar-border: oklch(0.922 0 0);
     --sidebar-ring: oklch(0.708 0 0);
+    /* Window background behind the rounded panes (VS Code's newer layout): the
+       title bar, activity bar and the gaps between panes. */
+    --shell: oklch(0.94 0 0);
+    /* Opaque on purpose: tab borders overlap where a tab's curved foot meets its
+       side and the strip baseline, and a translucent border doubles up there. */
+    --tab-border: oklch(0.922 0 0);
+    --surface-editor: #ffffff;
+    --surface-panel: #ffffff;
+    --surface-strip: #f3f3f3;
 }
 
 .dark {
@@ -107,7 +120,7 @@
     --chart-3: oklch(0.439 0 0);
     --chart-4: oklch(0.371 0 0);
     --chart-5: oklch(0.269 0 0);
-    --sidebar: oklch(0.205 0 0);
+    --sidebar: #191a1b;
     --sidebar-foreground: oklch(0.985 0 0);
     --sidebar-primary: oklch(0.488 0.243 264.376);
     --sidebar-primary-foreground: oklch(0.985 0 0);
@@ -115,6 +128,13 @@
     --sidebar-accent-foreground: oklch(0.985 0 0);
     --sidebar-border: oklch(1 0 0 / 10%);
     --sidebar-ring: oklch(0.556 0 0);
+    --shell: #191a1b;
+    --tab-border: #2b2b2b;
+    /* VS Code's dark surfaces: the code area is the darkest pane, every other
+       pane and the title bar share #191a1b, tab strips sit a step lighter. */
+    --surface-editor: #121314;
+    --surface-panel: #191a1b;
+    --surface-strip: #202122;
 }
 
 @layer base {
@@ -144,23 +164,14 @@
   }
 }
 
-/* VS Code-style thin horizontal scrollbar for the editor tab strip. */
+/* Tab strips scroll sideways with no visible scrollbar, as in VS Code (the wheel
+   is mapped to horizontal scroll in tabStyle.tsx). Any native bar, even a 3px one,
+   takes height from the strip and lifts the tabs off its baseline. */
 .vv-tabs-scroll {
-  scrollbar-width: thin;
-  scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
+  scrollbar-width: none;
 }
 .vv-tabs-scroll::-webkit-scrollbar {
-  height: 3px;
-}
-.vv-tabs-scroll::-webkit-scrollbar-track {
-  background: transparent;
-}
-.vv-tabs-scroll::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.18);
-  border-radius: 9999px;
-}
-.vv-tabs-scroll:hover::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.3);
+  display: none;
 }
 
 /* IDE-specific bits that don't map cleanly to utility classes. */
@@ -196,16 +207,26 @@
 }
 
 /*
- * VS Code-style resize handle: a subtle 1px seam that lights up a light-blue
- * line on hover and stays lit while dragging. react-resizable-panels exposes
- * the drag state via data-separator=inactive|hover|active on the handle.
+ * VS Code-style resize handle: invisible at rest (it is the gap between two
+ * panes), a VS Code-blue bar on hover and while dragging. react-resizable-panels
+ * exposes the drag state via data-separator=inactive|hover|active on the handle.
+ * The "..." grip is faint at rest and turns white over the blue.
  */
 [data-slot="resizable-handle"] {
-  transition: background-color 120ms ease;
+  color: var(--muted-foreground);
+  transition: background-color 120ms ease, color 120ms ease;
+}
+[data-slot="resizable-handle"] > [data-slot="resizable-grip"] {
+  opacity: 0.6;
 }
 [data-slot="resizable-handle"][data-separator="hover"],
 [data-slot="resizable-handle"][data-separator="active"] {
   background-color: #007fd4;
+  color: #fff;
+}
+[data-slot="resizable-handle"][data-separator="hover"] > [data-slot="resizable-grip"],
+[data-slot="resizable-handle"][data-separator="active"] > [data-slot="resizable-grip"] {
+  opacity: 1;
 }
 /*
  * Breakpoint debugger decorations (see packages/studio/src/vv/debug-session.ts).
@@ -268,4 +289,27 @@
   background: #e51400;
   transform: translate(-50%, -50%);
   z-index: 0;
+}
+/* The active tab's bottom corners flare outward into the strip's baseline, as in
+   VS Code. Each foot is a 9px square that overlaps the tab by 1px: a quarter-circle
+   ring (radius 8 to 9, centred on the foot's outer top corner) carries the tab's
+   side border round into the baseline, and the overlapping column paints over the
+   bottom of the side border, which would otherwise poke straight down past the
+   curve. The soft stops anti-alias the ring. */
+.vv-tab-active::before,
+.vv-tab-active::after {
+  content: "";
+  position: absolute;
+  bottom: 0;
+  width: 9px;
+  height: 9px;
+  pointer-events: none;
+}
+.vv-tab-active::before {
+  left: -8px;
+  background: radial-gradient(circle at 0 0, transparent 7.6px, var(--tab-border) 8.1px, var(--tab-border) 8.9px, var(--tab-bg) 9.4px);
+}
+.vv-tab-active::after {
+  right: -8px;
+  background: radial-gradient(circle at 100% 0, transparent 7.6px, var(--tab-border) 8.1px, var(--tab-border) 8.9px, var(--tab-bg) 9.4px);
 }
