@@ -2,6 +2,12 @@
 
 From 1.1.0 on, entries are generated from [changesets](https://github.com/changesets/changesets). `@vivari/core` and `@vivari/react` are released together under the same version.
 
+## 1.13.2
+
+### Patch Changes
+
+- [#95](https://github.com/maitrungduc1410/vivari/pull/95) [`a859b66`](https://github.com/maitrungduc1410/vivari/commit/a859b66117a5cd78352d3deee625e9cb3508c8d4) Thanks [@atinux](https://github.com/atinux)! - `fs.writeFileSync(fd, string)`, which `FileHandle.writeFile` calls, writes to the fd, as Node does: it opened a file named after the fd at the root instead, so pnpm, which writes `pnpm-lock.yaml` through a `FileHandle`, left every lockfile empty. And `process.getBuiltinModule(id)` (Node 22.3) exists: Nitro 3, which Nuxt 5 runs on, reaches `node:fs` and `node:url` through it, and every page answered 500 ("process.getBuiltinModule is not a function").
+
 ## 1.13.1
 
 ### Patch Changes
