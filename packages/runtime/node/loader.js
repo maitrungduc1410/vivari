@@ -237,6 +237,43 @@ import semverFactory from "./vendor/semver.js";
 // runs N-API addons compiled to wasm32-wasi. Lazy — only when an addon needs it.
 import napiWasmRuntimeFactory from "./vendor/napi-wasm-runtime.js";
 
+// node:test, vendored verbatim, and the internals it reaches that the VM keeps in
+// another shape (internal/test_runner_deps.js says which and why).
+import testFactory from "./lib/test.js";
+import testReportersFactory from "./lib/test/reporters.js";
+import priorityQueueFactory from "./internal/priority_queue.js";
+import trAssertFactory from "./internal/test_runner/assert.js";
+import trCoverageFactory from "./internal/test_runner/coverage.js";
+import trHarnessFactory from "./internal/test_runner/harness.js";
+import trMockLoaderFactory from "./internal/test_runner/mock/loader.js";
+import trMockFactory from "./internal/test_runner/mock/mock.js";
+import trMockTimersFactory from "./internal/test_runner/mock/mock_timers.js";
+import trReporterDotFactory from "./internal/test_runner/reporter/dot.js";
+import trReporterJunitFactory from "./internal/test_runner/reporter/junit.js";
+import trReporterLcovFactory from "./internal/test_runner/reporter/lcov.js";
+import trReporterRerunFactory from "./internal/test_runner/reporter/rerun.js";
+import trReporterSpecFactory from "./internal/test_runner/reporter/spec.js";
+import trReporterTapFactory from "./internal/test_runner/reporter/tap.js";
+import trReporterUtilsFactory from "./internal/test_runner/reporter/utils.js";
+import trReporterV8SerializerFactory from "./internal/test_runner/reporter/v8-serializer.js";
+import trRunnerFactory from "./internal/test_runner/runner.js";
+import trSnapshotFactory from "./internal/test_runner/snapshot.js";
+import trTagFilterFactory from "./internal/test_runner/tag_filter.js";
+import trTestFactory from "./internal/test_runner/test.js";
+import trTestsStreamFactory from "./internal/test_runner/tests_stream.js";
+import trUtilsFactory from "./internal/test_runner/utils.js";
+import {
+  readlineInterfaceFactory,
+  errorSerdesFactory,
+  filesWatcherFactory,
+  consoleGlobalFactory,
+  esmLoaderFactory,
+  utilInspectorFactory,
+  preExecutionFactory,
+  assertUtilsFactory,
+  cjsLoaderFactory,
+} from "./internal/test_runner_deps.js";
+
 // name -> factory. Public builtins (e.g. "path") and internals ("internal/...")
 // live in the same table, just like Node's builtin id space.
 const FACTORIES = {
@@ -438,6 +475,39 @@ const FACTORIES = {
   wasi: wasiFactory,
   worker_threads: workerThreadsFactory,
   sqlite: sqliteFactory,
+  // node:test (prefix-only, like sqlite).
+  test: testFactory,
+  "test/reporters": testReportersFactory,
+  "internal/priority_queue": priorityQueueFactory,
+  "internal/test_runner/assert": trAssertFactory,
+  "internal/test_runner/coverage": trCoverageFactory,
+  "internal/test_runner/harness": trHarnessFactory,
+  "internal/test_runner/mock/loader": trMockLoaderFactory,
+  "internal/test_runner/mock/mock": trMockFactory,
+  "internal/test_runner/mock/mock_timers": trMockTimersFactory,
+  "internal/test_runner/reporter/dot": trReporterDotFactory,
+  "internal/test_runner/reporter/junit": trReporterJunitFactory,
+  "internal/test_runner/reporter/lcov": trReporterLcovFactory,
+  "internal/test_runner/reporter/rerun": trReporterRerunFactory,
+  "internal/test_runner/reporter/spec": trReporterSpecFactory,
+  "internal/test_runner/reporter/tap": trReporterTapFactory,
+  "internal/test_runner/reporter/utils": trReporterUtilsFactory,
+  "internal/test_runner/reporter/v8-serializer": trReporterV8SerializerFactory,
+  "internal/test_runner/runner": trRunnerFactory,
+  "internal/test_runner/snapshot": trSnapshotFactory,
+  "internal/test_runner/tag_filter": trTagFilterFactory,
+  "internal/test_runner/test": trTestFactory,
+  "internal/test_runner/tests_stream": trTestsStreamFactory,
+  "internal/test_runner/utils": trUtilsFactory,
+  "internal/readline/interface": readlineInterfaceFactory,
+  "internal/error_serdes": errorSerdesFactory,
+  "internal/watch_mode/files_watcher": filesWatcherFactory,
+  "internal/console/global": consoleGlobalFactory,
+  "internal/modules/esm/loader": esmLoaderFactory,
+  "internal/util/inspector": utilInspectorFactory,
+  "internal/process/pre_execution": preExecutionFactory,
+  "internal/assert/utils": assertUtilsFactory,
+  "internal/modules/cjs/loader": cjsLoaderFactory,
   semver: semverFactory,
   "@napi-rs/wasm-runtime": napiWasmRuntimeFactory,
 };
@@ -454,7 +524,7 @@ const served = (name) => {
   return !PREFIX_ONLY.has(id) || name.startsWith("node:");
 };
 
-export function createNodeModules({ process, syscalls, netLiveness, netServers, codec, cryptoCodec, hostAsyncHooks, pipeBridge, queueClose, sqliteHost, localhostSubdomains }) {
+export function createNodeModules({ hostBuiltin, process, syscalls, netLiveness, netServers, codec, cryptoCodec, hostAsyncHooks, pipeBridge, queueClose, sqliteHost, localhostSubdomains }) {
   const internalBinding = createInternalBinding({ syscalls, process, netLiveness, netServers, codec, cryptoCodec, hostAsyncHooks, pipeBridge, queueClose, sqliteHost, localhostSubdomains });
   const modules = new Map(); // id -> module object (kept for cycle resolution)
 
@@ -464,6 +534,10 @@ export function createNodeModules({ process, syscalls, netLiveness, netServers, 
     if (existing) return existing.exports; // done, or partial during a cycle
     const factory = FACTORIES[id];
     if (!factory) {
+      // A builtin the runtime builds itself (os, child_process, module) rather than
+      // vendoring. Node's lib/ requires them by the same ids.
+      const host = hostBuiltin && hostBuiltin(id);
+      if (host !== undefined) return host;
       throw new Error(`Vivari: no vendored Node builtin '${id}'`);
     }
     const module = { exports: {} };

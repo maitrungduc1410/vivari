@@ -1052,7 +1052,13 @@ export function createFsBinding({ sys: rawSys, process }) {
     readFileUtf8: { syscall: "open", path: 0, refine: asReadFailure },
     // The whole-file write fast path lib/fs.js takes for a utf8 string: one call
     // here, but an open(2) is what fails, and what the caller is told about.
-    writeFileUtf8: { syscall: "open", path: 0 },
+    // Given an fd (fs.writeFileSync(fd, string)) there is no open: Node reports the
+    // failed write, with no path, e.g. "EBADF: bad file descriptor, write".
+    writeFileUtf8: {
+      syscall: "open",
+      path: 0,
+      refine: (code, args) => (typeof args[0] === "number" ? { syscall: "write", path: undefined, dest: undefined } : null),
+    },
     open: {
       syscall: "open",
       path: 0,

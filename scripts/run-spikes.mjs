@@ -347,6 +347,8 @@ const SPIKES = [
   { name: "node-sqlite-vm", file: "spike-node-sqlite-vm.mjs", net: false, needsWasm: true, timeout: 180000 },
   // fs.writeFileSync(fd) (pnpm's lockfile through a FileHandle) and process.getBuiltinModule (Nitro 3).
   { name: "node-fd-builtin", file: "spike-node-fd-builtin.mjs", net: false, needsWasm: true, timeout: 120000 },
+  // node:test (Node's own test_runner, vendored) against the host, transcript for transcript.
+  { name: "node-test", file: "spike-node-test.mjs", net: false, needsWasm: true, timeout: 120000 },
   // What an Emscripten addon (sharp's wasm32 build) reads off the runtime: process.report, fds 0-2, shared-memory randomness.
   { name: "wasm-addon-runtime", file: "spike-wasm-addon-runtime.mjs", net: false, needsWasm: true, timeout: 120000 },
   { name: "fs-errors", file: "spike-fs-errors.mjs", net: false, needsWasm: true, timeout: 120000 },

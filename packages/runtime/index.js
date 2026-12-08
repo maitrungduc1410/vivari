@@ -614,7 +614,7 @@ export function createRuntime({
       process,
       lock: typeof syscalls.fileLock === "function" ? syscalls.fileLock : null,
     }));
-  const nodeModules = createNodeModules({ process, syscalls, netLiveness, netServers, codec, cryptoCodec, hostAsyncHooks, pipeBridge, queueClose: loop.queueClose, sqliteHost: getSqliteHost, localhostSubdomains });
+  const nodeModules = createNodeModules({ hostBuiltin: (id) => (Object.prototype.hasOwnProperty.call(builtins, id) ? builtins[id] : undefined), process, syscalls, netLiveness, netServers, codec, cryptoCodec, hostAsyncHooks, pipeBridge, queueClose: loop.queueClose, sqliteHost: getSqliteHost, localhostSubdomains });
   const bufferModule = nodeModules.require("buffer");
   const Buffer = bufferModule.Buffer;
   const path = nodeModules.require("path");
@@ -2171,11 +2171,6 @@ export function createRuntime({
   // exactly this to exec the package-manager version it just downloaded
   // (`require('module').runMain(binPath)`).
   Module.runMain = (entry) => moduleSystem.runMain(entry);
-  // process.getBuiltinModule(id) (Node 22.3): a builtin by id, or undefined for anything
-  // else. Nitro 3, which Nuxt 5 runs on, reaches node:fs and node:url through it, and
-  // without it every page answered 500 ("process.getBuiltinModule is not a function").
-  const requireBuiltin = moduleSystem.makeRequire("/");
-  process.getBuiltinModule = (id) => (Module.isBuiltin(id) ? requireBuiltin(id) : undefined);
   // V8 compile-cache hooks: no-ops here (no persistent code cache in the
   // sandbox). Callers guard with `?.`/`if`, but expose them so they don't throw.
   Module.enableCompileCache = () => ({ status: 0 });
@@ -2238,6 +2233,28 @@ export function createRuntime({
     sqliteHost: getSqliteHost,
   });
   for (const [name, mod] of Object.entries(bunRuntime.modules)) builtins[name] = mod;
+
+  // process.getBuiltinModule(id) (Node 22.3). Nitro 3, which Nuxt 5 runs on, reaches
+  // node:fs and node:url through it. Same shape as Node's lib/internal/modules/helpers.js:
+  // validate, normalize the id against the PUBLIC builtin list (BuiltinModule
+  // .normalizeRequirableId), then load the builtin directly. It deliberately does not go
+  // through Module._load, so a loader patched by jest or proxyquire cannot intercept it,
+  // and internal ids (`internal/errors`) or bare scheme-only names (`sqlite`) answer
+  // undefined. A bun process also answers `bun` and `bun:*`, as real Bun does, and Bun
+  // names the argument `moduleName` in its error.
+  const { validateString } = nodeModules.require("internal/validators");
+  let requirableIds = null;
+  process.getBuiltinModule = function getBuiltinModule(id) {
+    const bun = typeof globalThis.Bun !== "undefined";
+    validateString(id, bun ? "moduleName" : "id");
+    if (bun && Object.prototype.hasOwnProperty.call(bunRuntime.modules, id)) return bunRuntime.modules[id];
+    requirableIds ||= new Set(listPublicBuiltins());
+    let name;
+    if (requirableIds.has(id)) name = id;
+    else if (id.startsWith("node:") && requirableIds.has(id.slice(5))) name = id.slice(5);
+    else return undefined;
+    return Object.prototype.hasOwnProperty.call(builtins, name) ? builtins[name] : nodeModules.require(name);
+  };
   // `{ dotenv: true }` additionally performs Bun's automatic `.env` loading into
   // process.env (see builtins/bun-env.js). It is a parameter rather than part of
   // installing the global because the CLI installs Bun for reasons that are not

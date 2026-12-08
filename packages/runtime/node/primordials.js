@@ -157,6 +157,14 @@ const SafeStringPrototypeSearch = (str, regexp) => {
 const SafePromiseAll = (promises, mapFn) =>
   Promise.all(mapFn ? ArrayPrototypeMap(promises, mapFn) : promises);
 
+// The other SafePromise helpers node:test uses (per_context/primordials.js), each
+// over the plain Promise for the reason above.
+const SafePromiseAllReturnArrayLike = SafePromiseAll;
+const SafePromiseAllReturnVoid = (promises, mapFn) => SafePromiseAll(promises, mapFn).then(() => {});
+const SafePromiseAllSettledReturnVoid = (promises, mapFn) =>
+  Promise.allSettled(mapFn ? ArrayPrototypeMap(promises, mapFn) : promises).then(() => {});
+const SafePromiseRace = (promises, mapFn) => Promise.race(mapFn ? ArrayPrototypeMap(promises, mapFn) : promises);
+
 // `promise.finally(fn)` without reading a patchable `.finally` off the instance
 // (lib/timers/promises.js uses it to drop an abort listener once settled).
 const SafePromisePrototypeFinally = (promise, onFinally) =>
@@ -176,7 +184,14 @@ const SPECIALS = {
   SafeWeakRef: WeakRef,
   SafeFinalizationRegistry: FinalizationRegistry,
   SafePromiseAll,
+  SafePromiseAllReturnArrayLike,
+  SafePromiseAllReturnVoid,
+  SafePromiseAllSettledReturnVoid,
+  SafePromiseRace,
   SafePromisePrototypeFinally,
+  // Upstream freezes a RegExp's protocol methods against later patching. Our
+  // primordials do not defend against hostile guest code anyway (see SafeMap above).
+  hardenRegExp: (regexp) => regexp,
   SafeStringPrototypeSearch,
   // Upstream's `ArrayPrototypePushApply(arr, items)` = arr.push(...items) without
   // a spread, so a long `items` cannot blow the argument limit (parse_args uses

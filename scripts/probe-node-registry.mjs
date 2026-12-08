@@ -65,11 +65,16 @@ const ALLOWED_MISSING_IDS = {
     "Readable.prototype[Symbol.for('Stream.toAsyncStreamable')] — behind --experimental-stream-iter, which internal/options never reports as set, so readable.js throws ERR_STREAM_ITER_MISSING_FLAG before this require. The iter/* tree (13 files) is Node 26's experimental streams API.",
   "internal/streams/iter/types":
     "same --experimental-stream-iter gate as internal/streams/iter/classic, in the same branch of readable.js.",
-  os:
-    "internal/tty's getColorDepth requires it only inside `if (process.platform === 'win32')`, to read the Windows build number. The runtime reports linux, so the branch never runs (`os` itself is an eager builtin, not a loader factory).",
+  "internal/source_map/source_map":
+    "node:test coverage (internal/test_runner/coverage.js), which only `--experimental-test-coverage` loads. Coverage needs V8's profiler, which a browser tab does not expose, so the module would have nothing to map.",
+  "internal/modules/typescript":
+    "node:test coverage again: stripTypeScriptTypesForCoverage, behind the same flag.",
+  "internal/modules/customization_hooks":
+    "mock.module() under `--experimental-test-module-mocks`, which internal/options never reports as set. Module mocking needs the ESM loader's hooks, which the VM does not have.",
 };
 
 const ALLOWED_MISSING_BINDINGS = {
+  profiler: "node:test coverage (start/take/endCoverage), behind `--experimental-test-coverage`. V8's coverage profiler is not reachable from a browser tab.",
   icu: "Buffer.transcode / ICU paths — dormant because internalBinding('config').hasIntl is false, so lib/buffer.js:1369 is never reached.",
 };
 
@@ -77,6 +82,8 @@ const ALLOWED_MISSING_BINDINGS = {
 // enclosing names, so it survives line drift but not a move. Anything not listed
 // here is a failure.
 const ALLOWED_DYNAMIC_REQUIRES = {
+  "internal/test_runner/utils.js:tryBuiltinReporter":
+    "`require(kBuiltinReporters.get(name))`: the map's values are the string literals 'internal/test_runner/reporter/{spec,dot,tap,junit,lcov}', each a registered id and checked as a literal below.",
   "internal/util.js:defineLazyProperties>get":
     "the lazy-load helper itself: `require(id)` where `id` is its own parameter. Every call site passes a string literal and is checked above.",
 };
@@ -275,6 +282,17 @@ if (LIVE) {
   }
 } else {
   console.log("  \u25CB live cross-check skipped (--no-live)");
+}
+
+// The builtins index.js builds itself (os, child_process, module, ...) are not loader
+// factories, but createNodeModules' hostBuiltin fallback hands them to the vendored
+// lib under the same ids, so a require of one resolves.
+{
+  const { keys: host, problems } = objectLiteralKeys(path.join(ROOT, "..", "index.js"), "builtins");
+  host.add("module"); // `builtins.module = Module`, assigned after the literal
+  ok(problems.length === 0 && host.has("os"), `${host.size} runtime-built ids reachable through hostBuiltin`);
+  for (const p of problems) detail(p);
+  for (const id of host) FACTORIES.add(id);
 }
 
 // --- 3. extract every builtin id, binding namespace and primordial ----------

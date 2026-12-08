@@ -11,16 +11,41 @@
 export default function (exports, require, module, process, internalBinding, primordials) {
   "use strict";
 
+  // Node's determineSpecificType: a primitive is shown with its value
+  // ("type number (42)", "type string ('x')"), which is what ERR_INVALID_ARG_TYPE and
+  // friends print. Without it every such message stopped at "Received type number".
   const determineType = (actual) => {
     if (actual === null) return "null";
     if (actual === undefined) return "undefined";
     const t = typeof actual;
-    if (t === "function") return `function ${actual.name || "(anonymous)"}`;
-    if (t === "object") {
-      const ctor = actual.constructor && actual.constructor.name;
-      return ctor ? `an instance of ${ctor}` : "an object";
+    switch (t) {
+      case "bigint":
+        return `type bigint (${actual}n)`;
+      case "number":
+        if (actual === 0) return 1 / actual === -Infinity ? "type number (-0)" : "type number (0)";
+        return `type number (${actual})`;
+      case "boolean":
+        return `type boolean (${actual})`;
+      case "symbol":
+        return `type symbol (${String(actual)})`;
+      case "function":
+        return `function ${actual.name}`;
+      case "object":
+        if (actual.constructor && "name" in actual.constructor) return `an instance of ${actual.constructor.name}`;
+        // Node prints the value with util.inspect at depth -1; loaded lazily, since
+        // util itself requires this module.
+        try {
+          return require("util").inspect(actual, { depth: -1 });
+        } catch {
+          return "an object";
+        }
+      case "string": {
+        const s = actual.length > 28 ? `${actual.slice(0, 25)}...` : actual;
+        return s.indexOf("'") === -1 ? `type string ('${s}')` : `type string (${JSON.stringify(s)})`;
+      }
+      default:
+        return `type ${t}`;
     }
-    return `type ${t}`;
   };
 
   const makeNodeError = (Base, code, formatter) => {
@@ -575,8 +600,59 @@ export default function (exports, require, module, process, internalBinding, pri
     }
   }
 
+  // Node's inspect wrapper for error messages: a value whose custom inspector
+  // throws is printed again without it, so formatting an error cannot throw.
+  const inspectWithNoCustomRetry = (obj, options) => {
+    const { inspect } = require("internal/util/inspect");
+    try {
+      return inspect(obj, options);
+    } catch {
+      return inspect(obj, { ...options, customInspect: false });
+    }
+  };
+
+  // We do not rewrite stack traces (see hideStackFrames), so this is a no-op.
+  const hideInternalStackFrames = () => {};
+
+  // --- node:test (internal/test_runner/*) -----------------------------------------
+  // Messages copied from Node v26.14.0's lib/internal/errors.js.
+  const ERR_INVALID_STATE = makeNodeError(Error, "ERR_INVALID_STATE", (s) => `Invalid state: ${s}`);
+  ERR_INVALID_STATE.TypeError = makeNodeError(TypeError, "ERR_INVALID_STATE", (s) => `Invalid state: ${s}`);
+  ERR_INVALID_STATE.RangeError = makeNodeError(RangeError, "ERR_INVALID_STATE", (s) => `Invalid state: ${s}`);
+  const ERR_OPERATION_FAILED = makeNodeError(Error, "ERR_OPERATION_FAILED", (s) => `Operation failed: ${s}`);
+  ERR_OPERATION_FAILED.TypeError = makeNodeError(TypeError, "ERR_OPERATION_FAILED", (s) => `Operation failed: ${s}`);
+  const ERR_SOURCE_MAP_CORRUPT = makeNodeError(
+    Error,
+    "ERR_SOURCE_MAP_CORRUPT",
+    (s) => `The source map for '${s}' does not exist or is corrupt.`,
+  );
+  const ERR_SOURCE_MAP_MISSING_SOURCE = makeNodeError(
+    Error,
+    "ERR_SOURCE_MAP_MISSING_SOURCE",
+    (a, b) => `Cannot find '${a}' imported from the source map for '${b}'`,
+  );
+  // Upstream's formatter sets failureType and cause on the error, so this one is
+  // written out rather than built with makeNodeError.
+  class ERR_TEST_FAILURE extends Error {
+    constructor(error, failureType) {
+      if (typeof failureType !== "string" && typeof failureType !== "symbol") {
+        throw new TypeError("The 'failureType' argument must be of type string or symbol.");
+      }
+      let msg = error?.message ?? error;
+      if (typeof msg !== "string") msg = inspectWithNoCustomRetry(msg);
+      super(msg);
+      this.code = "ERR_TEST_FAILURE";
+      this.name = "Error [ERR_TEST_FAILURE]";
+      this.failureType = failureType;
+      this.cause = error;
+    }
+  }
+  ERR_TEST_FAILURE.HideStackFramesError = ERR_TEST_FAILURE;
+
   module.exports = {
     hideStackFrames,
+    hideInternalStackFrames,
+    inspectWithNoCustomRetry,
     genericNodeError,
     UVException,
     AbortError,
@@ -668,6 +744,12 @@ export default function (exports, require, module, process, internalBinding, pri
       ERR_INVALID_HANDLE_TYPE,
       ERR_INVALID_IP_ADDRESS,
       ERR_IP_BLOCKED,
+      // node:test
+      ERR_INVALID_STATE,
+      ERR_OPERATION_FAILED,
+      ERR_SOURCE_MAP_CORRUPT,
+      ERR_SOURCE_MAP_MISSING_SOURCE,
+      ERR_TEST_FAILURE,
     },
   };
 }

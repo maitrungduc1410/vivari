@@ -267,7 +267,54 @@ export default function (exports, require, module, process, internalBinding, pri
     }
   }
 
+  // Node 26: returns a checker that warns once when `key` is set in an options bag.
+  function deprecateProperty(key, msg, code) {
+    let warned = false;
+    return function (options) {
+      if (!warned && options != null && key in options) {
+        warned = true;
+        process.emitWarning(msg, "DeprecationWarning", code);
+      }
+    };
+  }
+
+  function isError(e) {
+    return (
+      e instanceof Error ||
+      (e !== null && typeof e === "object" && Object.prototype.toString.call(e) === "[object Error]")
+    );
+  }
+
+  // V8 CallSite objects, laid out as upstream's: [vm context, getStructuredStack,
+  // caller, caller's caller]. Upstream's first frame is a vm.runInContext script,
+  // which has no equivalent here, so a null stands in for it.
+  function getStructuredStack() {
+    const saved = Error.prepareStackTrace;
+    const savedLimit = Error.stackTraceLimit;
+    try {
+      Error.prepareStackTrace = (_e, trace) => trace;
+      Error.stackTraceLimit = Infinity;
+      const holder = {};
+      Error.captureStackTrace(holder);
+      const stack = holder.stack;
+      return Array.isArray(stack) ? [null, ...stack] : [];
+    } finally {
+      Error.prepareStackTrace = saved;
+      Error.stackTraceLimit = savedLimit;
+    }
+  }
+
+  // There is no inspector here, so coverage takes upstream's no-inspector branch.
+  function setupCoverageHooks() {
+    process.emitWarning("The inspector is disabled, coverage could not be collected", "Warning");
+    return "";
+  }
+
   module.exports = {
+    deprecateProperty,
+    isError,
+    getStructuredStack,
+    setupCoverageHooks,
     WeakReference,
     emitExperimentalWarning,
     isWindows,

@@ -114,8 +114,12 @@ export default function (exports, require, module, process, internalBinding, pri
       return Number.isNaN(value.getTime()) ? "Invalid Date" : value.toISOString();
 
     if (ctx.seen.includes(value)) return "[Circular *1]";
+    // Node's formatRaw returns an EMPTY container in full before it looks at depth
+    // (`{}`, `[]`, `Map(0) {}`, `[Object: null prototype] {}`), and past the depth it
+    // names the constructor: `[Array]`, `[Map]`, `[Foo]`, `[Object: null prototype]`.
     if (ctx.depth != null && depth > ctx.depth) {
-      return Array.isArray(value) ? "[Array]" : "[Object]";
+      if (!hasEntries(value)) return formatRaw(value, ctx, depth);
+      return depthLabel(value);
     }
     ctx.seen.push(value);
     try {
@@ -173,6 +177,25 @@ export default function (exports, require, module, process, internalBinding, pri
   }
 
   const keyLabel = (k) => (/^[A-Za-z_$][\w$]*$/.test(k) ? k : quoteString(k));
+
+  // Whether formatRaw would recurse into anything. An empty container formats the
+  // same at any depth, so it is safe to print in full past the depth limit.
+  function hasEntries(value) {
+    if (value instanceof Map || value instanceof Set) return value.size > 0 || Object.keys(value).length > 0;
+    if (Object.keys(value).length > 0) return true;
+    for (const s of Object.getOwnPropertySymbols(value)) {
+      if (Object.getOwnPropertyDescriptor(value, s).enumerable) return true;
+    }
+    return false;
+  }
+
+  function depthLabel(value) {
+    const proto = Object.getPrototypeOf(value);
+    if (proto === null) return "[Object: null prototype]";
+    if (Array.isArray(value)) return "[Array]";
+    const name = proto.constructor && proto.constructor.name;
+    return `[${name || "Object"}]`;
+  }
 
   function ctorPrefix(value) {
     const proto = Object.getPrototypeOf(value);

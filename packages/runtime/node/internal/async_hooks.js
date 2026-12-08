@@ -270,6 +270,11 @@ export default function (exports, require, module, process, internalBinding, pri
       : HostAsyncLocalStorage;
   const AsyncLocalStorage = HostWithScope || AsyncLocalStoragePolyfill;
 
+  // Upstream's bootstrap reads AsyncContextFrame.enabled, which is what installs
+  // the active frame methods; nothing else would until the getter is touched.
+  // AsyncLocalStorage lives here, so this is where the frame gets switched on.
+  void require("internal/async_context_frame").enabled;
+
   module.exports = {
     AsyncResource,
     AsyncLocalStorage,
@@ -284,6 +289,10 @@ export default function (exports, require, module, process, internalBinding, pri
     // createHook() above never enables anything, so no hook can be active.
     // Node 26's end-of-stream asks before capturing an async context.
     enabledHooksExist: () => false,
+    // No async-id stack is kept (no hook can be active), so these are no-ops.
+    emitBefore: () => {},
+    emitAfter: () => {},
+    hasAsyncIdStack: () => false,
     symbols: { owner_symbol, async_id_symbol, trigger_async_id_symbol },
     // Runtime-internal: on the polyfill (browser) path the runtime calls this AFTER
     // it has installed its own timer globals (loop.setTimeout/setImmediate/…) so the

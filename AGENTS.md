@@ -200,6 +200,12 @@ packages/
                    transform). Every header carries package@version, the
                    license and the exact regenerate command — keep that true.
       internal-binding.js / primordials.js / loader.js   glue for the above.
+                   loader.js falls back to the runtime's own builtins (os,
+                   child_process, module, ...) when no vendored factory exists.
+      internal/test_runner_deps.js  stand-ins for the Node internals node:test
+                   needs and we cannot vendor (readline interface, error serdes,
+                   the ESM loader's import(), assert.ok's body, an inspector that
+                   is never on). node:test itself is vendored verbatim.
 
   studio/          The primary UI: a Vite + React 19 (React Compiler) + Tailwind v4
                    + shadcn/ui + Iconify app. Vite is the single toolchain and also
@@ -1618,6 +1624,8 @@ The runtime reports Node v26.14.0, and the vendored `lib/` + `internal/` bodies 
 - **`diagnostics_channel` is upstream's, so subscribers really run.** Its native half is two small bindings: `errors.triggerUncaughtException` just throws (each call site is already inside a nextTick, so that is the loop's uncaught path) and `diagnostics_channel` links no native channels. `runStores()` enters bound stores with AsyncLocalStorage's Node 26 `withScope()`; `internal/async_hooks` adds it to the polyfill and, on a pre-26 host, to a subclass of the host's class rather than the host's own prototype.
 - **`timers/promises` runs on a Timeout that `internal/timers` builds.** Upstream's body does `new Timeout(...)` then `insert(t, t._idleTimeout)`, and our `insert` is what arms a handle on the loop, so a Timeout that is never inserted never fires, as upstream. Clearing one has to go through `lib/timers` (which recognises the class), not `globalThis.clearTimeout`, which only knows the loop's own handles. Gate: `spike-timers-promises.mjs`, against the host's Node.
 - **`defineLazyProperties` takes a map now.** Node 26's `lib/stream.js` passes `{ key: 'module-id' }` and expects the module's whole exports, not a member. `internal/util.js` handles both forms and the registry probe reads both, so a lazy id behind a map is still checked.
+
+- **`--async-context-frame` is on, bridged onto our own `AsyncLocalStorage`.** Node 26 code (node:test's `Test#runInAsyncScope`, `end-of-stream`) installs an `AsyncContextFrame` and expects `AsyncLocalStorage#getStore()` to read it. Ours keeps its value itself (`internal/async_hooks`), so `internalBinding('async_context_frame')` translates: reading the frame snapshots every store a frame has named, installing one `enterWith()`s them. Do not turn the flag off to "simplify": every `it()` inside a `describe()` becomes a root test, silently. The frame only activates once something reads `AsyncContextFrame.enabled`; `internal/async_hooks` does that at load, standing in for upstream's bootstrap. Gate: `spike-node-test.mjs`.
 
 Still not verbatim, on purpose: `internal/errors`, `internal/validators`, `internal/util` and the other hand-written `internal/*` shims (upstream's need the real `HideStackFramesError` machinery and V8 internals), and the `lib/` modules that are ours by design (`https`, `tls`, `crypto`, `dns`, `child_process`).
 

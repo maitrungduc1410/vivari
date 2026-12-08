@@ -89,7 +89,13 @@ export function createInternalBinding({ syscalls, process, netLiveness, netServe
     trigger_async_id_symbol: Symbol("trigger_async_id_symbol"),
   };
 
-  let continuationData;
+  // Stores named by an async context frame (see async_context_frame below).
+  const frameStores = new Set();
+  class FrameSnapshot extends Map {
+    disable(store) {
+      this.delete(store);
+    }
+  }
   const bindings = {
     buffer: createBufferBinding(),
     // 'fs' needs the sync-bridge syscalls (to reach the Rust VFS) and process
@@ -125,6 +131,8 @@ export function createInternalBinding({ syscalls, process, netLiveness, netServe
       triggerUncaughtException: (err) => {
         throw err;
       },
+      // node:test sets process.exitCode from these (src/node_exit_code.h).
+      exitCodes: { kNoFailure: 0, kGenericUserError: 1 },
     },
     // Node keeps per-channel subscriber counts in a buffer C++ reads, so native
     // code can skip publishing to a channel nobody listens on. There is no native
@@ -143,14 +151,29 @@ export function createInternalBinding({ syscalls, process, netLiveness, netServe
       trace: () => {},
       usePerfetto: false,
     },
-    // Node 26's internal/async_context_frame reads and writes V8's continuation-
-    // preserved embedder data through these. Only reached when the frame is
-    // active (`--async-context-frame`, false in internal/options), so a plain
-    // slot is enough to keep the contract if that ever changes.
+    // Node 26's internal/async_context_frame keeps a frame (a Map of
+    // AsyncLocalStorage -> value) in V8's continuation-preserved embedder data,
+    // and AsyncLocalStorage reads it. Our AsyncLocalStorage is the runtime's own
+    // (internal/async_hooks), which keeps its value itself, so the frame is
+    // bridged onto it instead: reading the frame snapshots every store a frame
+    // has named, and installing one enterWith()s each of them. node:test is the
+    // caller that needs this: Test#runInAsyncScope installs a frame naming the
+    // test as testStorage's value, which is how an it() inside a describe()
+    // finds its parent.
     async_context_frame: {
-      getContinuationPreservedEmbedderData: () => continuationData,
-      setContinuationPreservedEmbedderData: (v) => {
-        continuationData = v;
+      getContinuationPreservedEmbedderData() {
+        let frame;
+        for (const store of frameStores) {
+          const value = store.getStore();
+          if (value === undefined) continue;
+          frame ??= new FrameSnapshot();
+          frame.set(store, value);
+        }
+        return frame;
+      },
+      setContinuationPreservedEmbedderData(frame) {
+        if (frame) for (const store of frame.keys()) frameStores.add(store);
+        for (const store of frameStores) store.enterWith(frame ? frame.get(store) : undefined);
       },
     },
     // The libuv loop clock, in ms. internal/util/throttle (util.throttle) is the
@@ -199,8 +222,30 @@ export function createInternalBinding({ syscalls, process, netLiveness, netServe
           columnNumber: s.getColumnNumber() || 0,
           column: s.getColumnNumber() || 0,
         })),
+      // node:test records where each test() was called. Node answers
+      // [line, column, scriptName] for the caller of the function that called this,
+      // or undefined when there is no such frame.
+      getCallerLocation() {
+        const sites = captureCallSites(2, bindings.util.getCallerLocation);
+        const site = sites[1];
+        if (!site) return undefined;
+        const name = site.getScriptNameOrSourceURL() || site.getFileName();
+        if (!name) return undefined;
+        return [site.getLineNumber(), site.getColumnNumber(), name];
+      },
       privateSymbols: {
         untransferable_object_private_symbol: Symbol("untransferable_object"),
+      },
+    },
+    // node:test's TAP reporter prints a Date through types.isDate.
+    types: {
+      isDate(value) {
+        try {
+          Date.prototype.getTime.call(value);
+          return true;
+        } catch {
+          return false;
+        }
       },
     },
     // hasIntl=false keeps Buffer.transcode / ICU paths dormant (no icu binding).
