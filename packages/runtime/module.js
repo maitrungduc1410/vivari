@@ -12,7 +12,7 @@ import { fileUrlSpecifierToPath } from "./file-url.js";
 import { maybePatchEsbuildInProcess } from "./esbuild-inproc-patch.js";
 import { maybePatchPnpmStoreAliases } from "./toolchain-shims.js";
 import { maybePatchLibsqlNative } from "./libsql-patch.js";
-import { maybeTranspileTypeScript } from "./typescript-transform.js";
+import { maybeTranspileTypeScript, findTsconfigCompilerOptions, jsxOptionsFromTsconfig } from "./typescript-transform.js";
 // The native-addon message. It is in builtins/ next to the rest of the
 // "impossible in a browser, here is what to use instead" catalogue, and that file
 // imports nothing, so the loader pays only for the strings.
@@ -548,47 +548,27 @@ export function createModuleSystem({ fs, path, builtins, process, globals, nodeM
     return module.exports;
   }
 
-  // JSX lowering options for a given file: honor the nearest tsconfig.json's
-  // `compilerOptions.jsxFactory` / `jsxFragmentFactory` (cached per directory),
-  // defaulting to the classic React pragma. tsconfig may be JSONC, so a failed
-  // strict parse falls back to a light comment strip.
-  const _jsxCfgCache = new Map();
+  // JSX lowering options for a given file, from the nearest tsconfig.json
+  // (cached per directory). The default depends on who is running the file: a
+  // bun process gets Bun's automatic runtime unless tsconfig says `"jsx":
+  // "react"`, a node process stays classic unless tsconfig asks for
+  // react-jsx. See jsxOptionsFromTsconfig for the measurements.
+  const _tsconfigCache = new Map();
+  const tsconfigHost = {
+    readFile: (p) => fs.readFileSync(p, "utf8"),
+    isFile,
+    dirname: path.dirname,
+    join: path.join,
+  };
   function jsxOptionsFor(filename) {
-    let dir = path.dirname(filename);
-    for (;;) {
-      if (_jsxCfgCache.has(dir)) {
-        const cached = _jsxCfgCache.get(dir);
-        if (cached) return cached;
-      } else {
-        let opt = null;
-        const tc = path.join(dir, "tsconfig.json");
-        try {
-          if (isFile(tc)) {
-            const raw = fs.readFileSync(tc, "utf8");
-            let json;
-            try { json = JSON.parse(raw); }
-            catch { json = JSON.parse(raw.replace(/\/\/[^\n]*/g, "").replace(/\/\*[\s\S]*?\*\//g, "")); }
-            const co = (json && json.compilerOptions) || {};
-            if (co.jsxFactory || co.jsxFragmentFactory) {
-              opt = {
-                jsxPragma: co.jsxFactory || "React.createElement",
-                jsxFragment: co.jsxFragmentFactory || "React.Fragment",
-              };
-            } else {
-              opt = {};
-            }
-          }
-        } catch {
-          opt = null;
-        }
-        _jsxCfgCache.set(dir, opt);
-        if (opt && (opt.jsxPragma || opt.jsxFragment)) return opt;
-      }
-      const parent = path.dirname(dir);
-      if (parent === dir) break;
-      dir = parent;
+    const dir = path.dirname(filename);
+    let co = _tsconfigCache.get(dir);
+    if (co === undefined) {
+      try { co = findTsconfigCompilerOptions(dir, tsconfigHost); } catch { co = null; }
+      _tsconfigCache.set(dir, co);
     }
-    return undefined;
+    const env = (globalThis.process && globalThis.process.env) || {};
+    return jsxOptionsFromTsconfig(co, { bun: !!globalThis.Bun, production: env.NODE_ENV === "production" });
   }
 
   function compile(module, filename, providedSource) {

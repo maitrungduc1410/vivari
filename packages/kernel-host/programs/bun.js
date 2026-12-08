@@ -185,6 +185,18 @@ function runFile(target, rest) {
     }
   } catch (e) {
     if (e && e.__processExit !== undefined) process.exit(e.__processExit);
+    // A guest that registered a handler gets the error, and keeps running if it
+    // handles it. Real bun 1.3.14 delivers a synchronous throw from the entry to
+    // 'uncaughtException' listeners with origin 'unhandledRejection' (its module
+    // evaluation is a promise) and does NOT call 'unhandledRejection' listeners;
+    // both measured. raise() also covers the capture callback and the monitor.
+    const handled = (process.listenerCount('uncaughtException') > 0 ||
+      process.listenerCount('uncaughtExceptionMonitor') > 0 ||
+      (typeof process.hasUncaughtExceptionCaptureCallback === 'function' && process.hasUncaughtExceptionCaptureCallback()));
+    if (handled && typeof globalThis.__ocRaiseUncaught === 'function') {
+      globalThis.__ocRaiseUncaught(e, 'unhandledRejection');
+      return;
+    }
     err('bun: ' + ((e && e.stack) || e));
     process.exit(1);
   }

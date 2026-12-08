@@ -166,6 +166,68 @@ console.log("\n== the same rules for a node guest, not just bun ==");
   ok(!handled.hung && handled.code === 0 && /HANDLED:boom/.test(handled.stdout), "node: a handler suppresses the default here too");
 }
 
+console.log("\n== every way an error reaches the hooks, measured against real Node and Bun ==");
+{
+  // Each expectation below was read off host node 26 / bun 1.3.14 running the same
+  // source, not written from the docs. These were the gaps left after the timer
+  // cases above were fixed: the hooks fired for an error from a callback and for
+  // nothing else.
+  const H = "process.on('uncaughtException', (e, o) => console.log('H:' + o + ':' + e.message));\n";
+
+  // A throw from the entry's own body. It skipped the handler and exited 1.
+  const sync = await run("node", H + "setTimeout(() => console.log('TIMER'), 5);\nthrow new Error('sync');\n", "js");
+  ok(!sync.hung && sync.code === 0 && /H:uncaughtException:sync/.test(sync.stdout), "node: a throw from the entry's body reaches the handler: " + JSON.stringify(sync.stdout));
+  ok(/TIMER/.test(sync.stdout), "…and the process keeps running: a timer armed before the throw still fires");
+  // bun reports that same throw with origin 'unhandledRejection' and does not call
+  // 'unhandledRejection' listeners for it; both are the binary's behaviour.
+  const bunSync = await run("bun", H + "process.on('unhandledRejection', () => console.log('WRONG-HOOK'));\nthrow new Error('sync');\n");
+  ok(!bunSync.hung && bunSync.code === 0 && /H:unhandledRejection:sync/.test(bunSync.stdout) && !/WRONG-HOOK/.test(bunSync.stdout), "bun: the same throw arrives with bun's origin and only at 'uncaughtException': " + JSON.stringify(bunSync.stdout));
+
+  // 'uncaughtExceptionMonitor' was never emitted. It fires first, and on the fatal
+  // path too, which is the whole reason it exists.
+  const mon = await run("node", "process.on('uncaughtExceptionMonitor', (e, o) => console.log('M:' + o + ':' + e.message));\nsetTimeout(() => { throw new Error('mon'); }, 1);\n", "js");
+  ok(!mon.hung && mon.code === 1 && /M:uncaughtException:mon/.test(mon.stdout), "the monitor sees a fatal error and the process still exits 1");
+  const both = await run("node", "process.on('uncaughtExceptionMonitor', () => console.log('M'));\n" + H + "setTimeout(() => { throw new Error('x'); }, 1);\n", "js");
+  ok(/^M\nH:/.test(both.stdout), "the monitor runs before the handler: " + JSON.stringify(both.stdout));
+
+  // setUncaughtExceptionCaptureCallback was missing; it replaces the event.
+  const cap = await run(
+    "node",
+    [
+      "process.on('uncaughtException', () => console.log('EVENT'));",
+      "process.setUncaughtExceptionCaptureCallback((e) => console.log('C:' + e.message));",
+      "console.log('HAS:' + process.hasUncaughtExceptionCaptureCallback());",
+      "try { process.setUncaughtExceptionCaptureCallback(() => {}); } catch (e) { console.log('E1:' + e.code); }",
+      "try { process.setUncaughtExceptionCaptureCallback(1); } catch (e) { console.log('E2:' + e.code); }",
+      "setTimeout(() => { throw new Error('cap'); }, 1);",
+      "setTimeout(() => { process.setUncaughtExceptionCaptureCallback(null); console.log('HAS:' + process.hasUncaughtExceptionCaptureCallback()); }, 10);",
+    ].join("\n") + "\n",
+    "js"
+  );
+  ok(
+    !cap.hung && cap.code === 0 && cap.stdout === "HAS:true\nE1:ERR_UNCAUGHT_EXCEPTION_CAPTURE_ALREADY_SET\nE2:ERR_INVALID_ARG_TYPE\nC:cap\nHAS:false\n",
+    "the capture callback takes the error instead of the event, with Node's errors: " + JSON.stringify(cap.stdout)
+  );
+
+  const exitIn = await run("node", "process.on('uncaughtException', () => process.exit(7));\nsetTimeout(() => { throw new Error('x'); }, 1);\n", "js");
+  // The code was already right (process.exit records it before it throws); what
+  // was wrong is that both the handled error and the exit sentinel were printed
+  // as a crash on stderr, so the assertion is on stderr.
+  ok(!exitIn.hung && exitIn.code === 7 && exitIn.stderr.trim() === "", "process.exit() inside the handler is a clean exit, not a crash report: code " + exitIn.code + ", stderr " + JSON.stringify(exitIn.stderr.slice(0, 80)));
+
+  // A throw from an http request handler. The llhttp bridge caught it as a parse
+  // error, so the client got a 400 and the handler never ran: the server looked
+  // healthy and the exception vanished.
+  const httpSrc =
+    "const h = require('http');\n" +
+    "const s = h.createServer(() => { throw new Error('inreq'); });\n" +
+    "s.listen(0, () => { h.get('http://127.0.0.1:' + s.address().port, (r) => console.log('RESPONSE:' + r.statusCode)).on('error', () => {}); });\n";
+  const httpHandled = await run("node", "process.on('uncaughtException', (e) => { console.log('H:' + e.message); process.exit(0); });\n" + httpSrc, "js");
+  ok(!httpHandled.hung && httpHandled.code === 0 && httpHandled.stdout === "H:inreq\n", "a request handler's throw reaches the handler, and no response is invented: " + JSON.stringify(httpHandled.stdout));
+  const httpFatal = await run("node", httpSrc, "js");
+  ok(!httpFatal.hung && httpFatal.code === 1 && /inreq/.test(httpFatal.stderr) && !/RESPONSE/.test(httpFatal.stdout), "…and with no handler it is fatal, as in Node");
+}
+
 console.log("\n== a guest cannot take the kernel with it ==");
 {
   // Every shape of "no command", because the two spawns accept an array OR an

@@ -518,11 +518,15 @@ So a CommonJS file whose only dependency is `require("x")` **scans as importing 
 
 Other behaviour worth knowing, all of it matching real Bun: results are in source order and are **not** deduplicated, so a module imported twice appears twice; `exports` **is** sorted (by code unit, so `["A", "B", "a", "b"]`); `import type` contributes nothing; and a dynamic `import(someVariable)` reports nothing rather than guessing at the specifier.
 
-Two things differ from real Bun. A `.jsx`/`.tsx` file that uses JSX gets two extra `require-call` entries from Bun — `react/jsx-runtime` and `react`, injected by its automatic JSX runtime — which are absent here, because Vivari's JSX transform emits classic `React.createElement` and introduces no new specifier at all. And the scanner is a lexer rather than a full parser, so source that is genuinely invalid may scan cleanly instead of raising.
+A `.jsx`/`.tsx` file that uses JSX ends with two extra `require-call` entries in `scanImports()`, `react/jsx-dev-runtime` (`react/jsx-runtime` when `define` sets `process.env.NODE_ENV` to `"production"`) and `react`, whatever runtime or pragma the file uses. That is real Bun's behaviour; `scan()` reports neither. One thing differs: the scanner is a lexer rather than a full parser, so source that is genuinely invalid may scan cleanly instead of raising.
+
+`transformSync()` follows Bun's JSX rules too, which are not `bun run`'s: the automatic runtime by default, with **no import** for `jsxDEV` unless you pass `autoImportJSX: true`, so the default output does not run on its own. Pass `tsconfig` (an object, or the text of a `tsconfig.json`) to get `"jsx": "react"`; the project's `tsconfig.json` is not read for you.
 
 ## Bundling with `Bun.build`
 
 `Bun.build()` and `bun build` really bundle: a dependency graph across `.ts`, `.tsx`, `.js`, `.jsx`, `.json` and `.txt`, including packages from `node_modules`, with ESM and CommonJS mixed freely and import cycles handled.
+
+JSX follows Bun's defaults, both here and in `bun run`: with no `tsconfig.json`, or with `"jsx": "react-jsx"` or `"preserve"`, it compiles to the automatic runtime (`react/jsx-dev-runtime`, or `react/jsx-runtime` in a production build), so a component file needs no `import React`. `jsxImportSource` picks the package. `"jsx": "react"` gives classic `React.createElement`, honouring `jsxFactory` and `jsxFragmentFactory`. The comment pragmas work per file: `@jsxRuntime classic|automatic`, `@jsxImportSource <pkg>` (automatic mode only), and `@jsx` / `@jsxFrag` (classic mode only).
 
 ```ts
 const result = await Bun.build({
@@ -569,7 +573,7 @@ Bun.serve({
 
 Local `<script type="module" src>` and `<link rel="stylesheet">` tags are bundled with `Bun.build` and rewritten to Bun's URLs; classic, inline and cross-origin tags are left alone. The `plugins` and `define` under `[serve.static]` in the bunfig passed with `--config` are applied. The page is rebuilt when a file it imports changes.
 
-**Hot module replacement works through `import.meta.hot`.** With `development: { hmr: true }` an edit is rebuilt and pushed to the open page, which swaps the changed modules in place when an `import.meta.hot.accept()` above them takes the update (`accept()`, `accept(cb)`, `accept(dep, cb)`, `data`, `dispose` and the `bun:` events, as in Bun) and reloads otherwise. Stylesheets swap without a reload. React Fast Refresh is not implemented, so editing a React component reloads the page unless you accept the update yourself. This is what [Hamur](https://hamur.dev)'s `hamur dev` runs on, and the Hamur template in the Studio uses it.
+**Hot module replacement works through `import.meta.hot`.** With `development: { hmr: true }` an edit is rebuilt and pushed to the open page, which swaps the changed modules in place when an `import.meta.hot.accept()` above them takes the update (`accept()`, `accept(cb)`, `accept(dep, cb)`, `data`, `dispose` and the `bun:` events, as in Bun) and reloads otherwise. Stylesheets swap without a reload. React components hot-swap with their state through React Fast Refresh, with no `accept()` needed: a module whose exports are all components takes its own update. Changing a component's hooks remounts it, and adding a non-component export to such a module reloads the page. This is what [Hamur](https://hamur.dev)'s `hamur dev` runs on, and the Hamur template in the Studio uses it.
 
 ## Plugins
 

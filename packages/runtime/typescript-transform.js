@@ -1473,12 +1473,14 @@ function endKeywordFields(source, out) {
  * 1.3.14 keeps every value import, used or not, while `bun run` drops the ones
  * used only as types (TypeScript's rule, and what the loader needs so an
  * import from a types-only package does not go looking for it).
- * @param {{ jsxPragma?: string, jsxFragment?: string, keepUnusedImports?: boolean }} [opts]
+ * @param {{ jsxPragma?: string, jsxFragment?: string, keepUnusedImports?: boolean,
+ *   jsxRuntime?: "classic" | "automatic", jsxImportSource?: string, jsxDev?: boolean, jsxPragmas?: boolean }} [opts]
  * @returns {string}
  */
 export function transpileTypeScript(source, filename, opts) {
   const isTsx = /\.(tsx|jsx)$/i.test(filename || "");
   const isJsxOnly = /\.jsx$/i.test(filename || "");
+  const jsx = resolveJsx(isTsx && !(opts && opts.jsxPragmas === false) ? readJsxPragmas(source) : null, opts);
   const transforms = isJsxOnly ? ["jsx"] : isTsx ? ["typescript", "jsx"] : ["typescript"];
   let code;
   try {
@@ -1486,12 +1488,15 @@ export function transpileTypeScript(source, filename, opts) {
       transforms,
       // Leave modern syntax alone; the engine underneath runs it.
       disableESTransforms: true,
-      // Classic JSX with the project's pragma, as before. `production` keeps
-      // Sucrase from adding the dev-only `__self`/`__source` props.
-      jsxRuntime: "classic",
-      jsxPragma: (opts && opts.jsxPragma) || "React.createElement",
-      jsxFragmentPragma: (opts && opts.jsxFragment) || "React.Fragment",
-      production: true,
+      // Classic JSX with the project's pragma unless the caller asked for the
+      // automatic runtime (see jsxOptionsFromTsconfig). `production` picks
+      // `jsx` from <source>/jsx-runtime over `jsxDEV` from jsx-dev-runtime, and
+      // in classic mode keeps Sucrase from adding `__self`/`__source` props.
+      jsxRuntime: jsx.runtime,
+      jsxImportSource: jsx.importSource,
+      jsxPragma: jsx.pragma,
+      jsxFragmentPragma: jsx.fragment,
+      production: !(jsx.runtime === "automatic" && opts && opts.jsxDev),
       keepUnusedImports: !!(opts && opts.keepUnusedImports),
       filePath: filename,
     }).code;
@@ -1499,6 +1504,194 @@ export function transpileTypeScript(source, filename, opts) {
     return legacyTranspile(source, filename, opts);
   }
   return isJsxOnly ? code : endKeywordFields(source, code);
+}
+
+/**
+ * The per-file JSX comment pragmas, read the way Bun reads them (measured on
+ * 1.3.14 with `bun build` and `Bun.Transpiler`):
+ *
+ * - `@jsxImportSource pkg` picks the package for the AUTOMATIC runtime only. It
+ *   does not switch a classic file (`"jsx": "react"`) to automatic.
+ * - `@jsxRuntime classic|automatic` switches the runtime for this file.
+ * - `@jsx h` / `@jsxFrag F` are the classic factory and fragment, and are
+ *   ignored under the automatic runtime (so `@jsx h` alone does nothing in a
+ *   default Bun project).
+ * - A pragma counts in any comment, `//` or block, anywhere in the file, and
+ *   several may share one comment. Text inside a string does not count.
+ *
+ * Returns null when the file has none, which is the common case and costs one
+ * indexOf. The scan is a lexer over strings, templates, regex literals and
+ * comments, not a parser; a regex it misreads can hide or invent a pragma.
+ * @param {string} source
+ * @returns {{ importSource?: string, runtime?: string, jsx?: string, jsxFrag?: string } | null}
+ */
+export function readJsxPragmas(source) {
+  if (typeof source !== "string" || source.indexOf("@jsx") < 0) return null;
+  const found = {};
+  let any = false;
+  const take = (text) => {
+    const re = /@(jsxImportSource|jsxRuntime|jsxFrag|jsx)\s+([^\s*]+)/g;
+    let m;
+    while ((m = re.exec(text))) {
+      const key = m[1] === "jsxImportSource" ? "importSource" : m[1] === "jsxRuntime" ? "runtime" : m[1];
+      if (found[key] === undefined) { found[key] = m[2]; any = true; }
+    }
+  };
+  const n = source.length;
+  const braces = []; // for each open `${`, the brace depth it started at
+  let depth = 0;
+  let prev = ""; // last significant code character, for the regex-or-divide guess
+  let i = 0;
+  const skipTemplate = () => {
+    // at the char after a backtick or a closing `}` of `${}`; stop after the
+    // closing backtick, or after `${` (entering code)
+    while (i < n) {
+      const c = source[i];
+      if (c === "\\") { i += 2; continue; }
+      if (c === "`") { i++; return; }
+      if (c === "$" && source[i + 1] === "{") { i += 2; braces.push(depth); depth++; return; }
+      i++;
+    }
+  };
+  while (i < n) {
+    const c = source[i];
+    const d = source[i + 1];
+    if (c === "/" && d === "/") {
+      const end = source.indexOf("\n", i);
+      take(source.slice(i + 2, end < 0 ? n : end));
+      i = end < 0 ? n : end;
+      continue;
+    }
+    if (c === "/" && d === "*") {
+      const end = source.indexOf("*/", i + 2);
+      take(source.slice(i + 2, end < 0 ? n : end));
+      i = end < 0 ? n : end + 2;
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      i++;
+      while (i < n && source[i] !== c && source[i] !== "\n") i += source[i] === "\\" ? 2 : 1;
+      i++;
+      prev = c;
+      continue;
+    }
+    if (c === "`") { i++; skipTemplate(); prev = "`"; continue; }
+    if (c === "{") { depth++; i++; prev = c; continue; }
+    if (c === "}") {
+      depth--;
+      i++;
+      if (braces.length && braces[braces.length - 1] === depth) { braces.pop(); skipTemplate(); prev = "`"; }
+      else prev = c;
+      continue;
+    }
+    if (c === "/" && (prev === "" || "(,=:[!&|?{};+-*%<>~^".includes(prev))) {
+      // a regex literal: skip to its closing slash, minding classes and escapes
+      i++;
+      let cls = false;
+      while (i < n && source[i] !== "\n") {
+        const r = source[i];
+        if (r === "\\") { i += 2; continue; }
+        if (r === "[") cls = true;
+        else if (r === "]") cls = false;
+        else if (r === "/" && !cls) break;
+        i++;
+      }
+      i++;
+      prev = "/";
+      continue;
+    }
+    if (!/\s/.test(c)) prev = c;
+    i++;
+  }
+  return any ? found : null;
+}
+
+// The pragmas over the caller's options. Exported shape of the result is the
+// four Sucrase JSX options.
+function resolveJsx(pragmas, opts) {
+  const o = opts || {};
+  const p = pragmas || {};
+  let runtime = o.jsxRuntime === "automatic" ? "automatic" : "classic";
+  if (p.runtime === "classic" || p.runtime === "automatic") runtime = p.runtime;
+  return {
+    runtime,
+    importSource: p.importSource || o.jsxImportSource || "react",
+    pragma: p.jsx || o.jsxPragma || "React.createElement",
+    fragment: p.jsxFrag || o.jsxFragment || "React.Fragment",
+  };
+}
+
+/** Parse tsconfig text, which is JSONC: comments and trailing commas allowed. */
+export function parseJsonc(raw) {
+  try { return JSON.parse(raw); } catch {}
+  const stripped = String(raw)
+    .replace(/("(?:\\.|[^"\\])*")|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (m, str) => str || "")
+    .replace(/,(\s*[}\]])/g, "$1");
+  return JSON.parse(stripped);
+}
+
+/**
+ * JSX options for transpileTypeScript from a tsconfig's `compilerOptions`, the
+ * way the runtime running the file reads them. The two disagree on the default,
+ * and both were measured:
+ *
+ * - Bun (1.3.14, `bun run` and `bun build` alike) uses the AUTOMATIC runtime
+ *   unless `jsx` is exactly `"react"`, with no tsconfig at all, and for
+ *   `"preserve"` too. Outside production it emits `jsxDEV` from
+ *   `<jsxImportSource>/jsx-dev-runtime` even for `"react-jsx"`. So a `.tsx`
+ *   that never imports React is normal Bun code, and lowering it to
+ *   `React.createElement` throws `React is not defined` in the page.
+ * - Node tooling (tsx, esbuild) is classic unless `jsx` asks for
+ *   `"react-jsx"`/`"react-jsxdev"`, which is what this loader always did.
+ *
+ * `jsxFactory`/`jsxFragmentFactory` apply to the classic runtime only.
+ * @param {Record<string, any> | null | undefined} co  compilerOptions (may be absent)
+ * @param {{ bun?: boolean, production?: boolean }} env
+ */
+export function jsxOptionsFromTsconfig(co, { bun = false, production = false } = {}) {
+  const c = co || {};
+  const mode = typeof c.jsx === "string" ? c.jsx.toLowerCase() : "";
+  const automatic = bun ? mode !== "react" : mode === "react-jsx" || mode === "react-jsxdev";
+  // Every field is filled in whichever runtime wins, because a `@jsxRuntime`
+  // pragma can switch a single file to the other one.
+  return {
+    jsxRuntime: automatic ? "automatic" : "classic",
+    jsxImportSource: c.jsxImportSource || "react",
+    jsxDev: bun ? !production : mode === "react-jsxdev",
+    jsxPragma: c.jsxFactory || "React.createElement",
+    jsxFragment: c.jsxFragmentFactory || "React.Fragment",
+  };
+}
+
+/**
+ * The `compilerOptions` that govern `dir`: the nearest tsconfig.json walking
+ * up, as TypeScript and Bun pick it, with a relative `extends` chain merged in
+ * (child wins). tsconfig is JSONC, so comments and trailing commas are
+ * tolerated. Returns null when no tsconfig is found. `host` is
+ * `{ readFile(path) -> string, isFile(path) -> boolean, dirname, join }`.
+ */
+export function findTsconfigCompilerOptions(dir, host) {
+  const parse = parseJsonc;
+  const load = (file, depth) => {
+    let json;
+    try { json = parse(host.readFile(file)); } catch { return {}; }
+    let base = {};
+    const ext = json && json.extends;
+    if (depth < 8 && typeof ext === "string" && (ext.startsWith("./") || ext.startsWith("../"))) {
+      let target = host.join(host.dirname(file), ext);
+      if (!target.endsWith(".json")) target += ".json";
+      if (host.isFile(target)) base = load(target, depth + 1);
+    }
+    return { ...base, ...((json && json.compilerOptions) || {}) };
+  };
+  let d = dir;
+  for (;;) {
+    const tc = host.join(d, "tsconfig.json");
+    if (host.isFile(tc)) return load(tc, 0);
+    const parent = host.dirname(d);
+    if (parent === d) return null;
+    d = parent;
+  }
 }
 
 /**

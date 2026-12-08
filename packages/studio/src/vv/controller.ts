@@ -2483,6 +2483,10 @@ export class IdeController {
   // run phase began, so the panel counts what this phase fetched.
   private fetchTotals = new Map<string, FetchTotals>();
   private runFetchBase: (FetchTotals & { phase: RunPhaseName }) | null = null;
+  // Terminals whose shell has left its prompt to run something. A shell draws a
+  // prompt BEFORE it starts its auto-run, so a prompt only means "the command
+  // finished" once the shell has been seen busy since the last one.
+  private termBusy = new Set<string>();
 
   private beginRunPhase(root: string) {
     const running = this.runningProjects.get(root);
@@ -3758,8 +3762,25 @@ export class IdeController {
       const p = progressSince(totals, this.runFetchBase);
       if (p) this.updateRunPhase((c) => ({ ...c, detail: formatProgress(p) }));
     });
+    // A Run tab's shell is back at its prompt: the auto-run command ended without
+    // the tab closing (a `bun test`, a script that just prints, an install that
+    // failed). Nothing will bind a port now, so stop narrating the run; the
+    // answer is in the terminal. A dev server that is still serving never gets
+    // here, because the shell does not prompt while its job runs.
+    b.on("term-awaiting", (m) => {
+      const id = m.terminalId as string;
+      if (!m.waiting) {
+        this.termBusy.add(id);
+        return;
+      }
+      if (!this.termBusy.delete(id)) return;
+      for (const [dir, r] of this.runningProjects) {
+        if (r.terminalId === id) this.endRunPhase(dir);
+      }
+    });
     b.on("term-exit", (m) => {
       this.fetchTotals.delete(m.terminalId as string);
+      this.termBusy.delete(m.terminalId as string);
       const id = m.terminalId as string;
       const nb = this.notebookTerminal(id);
       if (nb) {

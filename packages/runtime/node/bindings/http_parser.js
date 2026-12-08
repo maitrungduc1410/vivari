@@ -204,7 +204,12 @@ export function createJsHttpParserBinding() {
           }
         }
       } catch (e) {
-        return e instanceof Error ? e : new Error(String(e));
+        // The parser's own failures are HPE_* errors; anything else came out of a
+        // callback lib/ installed (a server's request handler runs inside
+        // kOnHeadersComplete) and is rethrown, as node_http_parser.cc does, so it
+        // reaches 'uncaughtException' instead of becoming a 400 for the client.
+        if (!(e instanceof Error && /^HPE_/.test(e.message))) throw e;
+        return e;
       }
       return consumed;
     }

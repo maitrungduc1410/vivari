@@ -37,9 +37,13 @@
 // page, not here, and Function.prototype.toString of a function that a bundler
 // has been through can name helpers the page does not have.
 //
-// Not done: React Fast Refresh. Bun's dev server swaps React components without
-// an accept() call; here a component module with no accept() above it reloads
-// the page, and the page server says so once.
+// React Fast Refresh rides on this. A module bun-refresh.js has compiled calls
+// refreshReg/refreshSig/refreshAccept on its import.meta.hot; when it exports
+// only React components it is treated as accepting itself (a "refresh
+// boundary"), and after such an update the vendored react-refresh runtime that
+// installRefresh() put in the page re-renders with the new components, keeping
+// their state unless their hooks changed. That is Bun's behaviour: no accept()
+// needed in a component file.
 
 // The per-bundle runtime. Called as HMR_RUNTIME(defs, cache, load, entry), where
 // `load(id, exportsObject?)` runs a module's factory and caches it. Returns the
@@ -63,12 +67,30 @@ export const HMR_RUNTIME = String.raw`(function (defs, cache, load, entry) {
     listeners = listeners.filter(function (l) { return l.id !== id; });
   };
   var fileOf = function (id) { return (defs[id] && defs[id].file) || id; };
+  // React's refresh runtime, once installRefresh() has put it in the page. One
+  // per page, shared by every bundle in it, as React's devtools hook is.
+  var refresh = function () { return g.__vvReactRefresh || null; };
+  // A module whose exports are all React components takes its own update, and
+  // React re-renders what used them; anything else it exports would need its
+  // importers to run again, so a module with one is not a boundary.
+  var isBoundary = function (ex) {
+    var rr = refresh();
+    if (!rr || !ex || (typeof ex !== "object" && typeof ex !== "function")) return false;
+    var keys = Object.keys(ex).filter(function (k) { return k !== "__esModule"; });
+    if (!keys.length) return false;
+    return keys.every(function (k) {
+      var v;
+      try { v = ex[k]; } catch (e) { return false; }
+      return !!(rr.getFamilyByType(v) || rr.isLikelyComponentType(v));
+    });
+  };
   // A module's import.meta.hot. Called each time the module is (re)evaluated, so
   // what the previous instance registered is gone and only data carries over.
   var hot = function (id) {
     var r = records[id] || (records[id] = { data: {} });
     r.self = false;
     r.selfCb = null;
+    r.refresh = false;
     r.deps = [];
     r.dispose = [];
     dropListeners(id);
@@ -95,6 +117,17 @@ export const HMR_RUNTIME = String.raw`(function (defs, cache, load, entry) {
         r.dispose.push(cb);
       },
       decline: function () {},
+      // What a module compiled by bun-refresh.js calls. Not part of Bun's API.
+      refreshReg: function (type, name) {
+        var rr = refresh();
+        if (rr) rr.register(type, fileOf(id) + " " + name);
+        return type;
+      },
+      refreshSig: function () {
+        var rr = refresh();
+        return rr ? rr.createSignatureFunctionForTransform() : function (type) { return type; };
+      },
+      refreshAccept: function () { r.refresh = true; },
       prune: function () {},
       on: function (event, cb) {
         if (typeof cb !== "function") throw new TypeError("import.meta.hot.on(event, callback): the callback must be a function");
@@ -150,6 +183,7 @@ export const HMR_RUNTIME = String.raw`(function (defs, cache, load, entry) {
       invalid[x] = 1;
       var r = records[x];
       if (r && r.self) { bound("self\0" + x, { kind: "self", id: x, cb: r.selfCb }); return; }
+      if (r && r.refresh && cache[x] && isBoundary(cache[x].exports)) { bound("self\0" + x, { kind: "self", id: x, cb: null, refresh: true }); return; }
       var imps = importersOf(x);
       if (!imps.length) { if (reload == null) reload = fileOf(x); return; }
       imps.forEach(function (p) {
@@ -190,6 +224,17 @@ export const HMR_RUNTIME = String.raw`(function (defs, cache, load, entry) {
           b.acc.cb(b.acc.many ? b.acc.ids.map(function (i) { return i === b.dep ? dep : undefined; }) : dep);
         } catch (e) { fail(e); }
       });
+      // A Fast Refresh boundary that no longer exports only components (a
+      // constant was added, say) has importers that would keep the old value,
+      // so the page reloads, as it does under Vite and Bun.
+      var lost = bounds.filter(function (b) { return b.refresh && cache[b.id] && !isBoundary(cache[b.id].exports); })[0];
+      if (lost) {
+        emit("bun:beforeFullReload");
+        return { reload: fileOf(lost.id), updated: [], errors: errors };
+      }
+      if (refresh() && bounds.some(function (b) { return b.refresh; })) {
+        try { refresh().performReactRefresh(); } catch (e) { fail(e); }
+      }
       // Modules nothing reaches any more are detached: their dispose callbacks
       // run, as Bun's types say they do "after the module is detached".
       var reach = Object.create(null);
@@ -220,6 +265,16 @@ export const HMR_RUNTIME = String.raw`(function (defs, cache, load, entry) {
     hot: hot,
     apply: apply,
     emit: emit,
+    // Evaluates the vendored react-refresh runtime (a CommonJS body) and hooks
+    // it into the page before react-dom loads, which is when React looks for it.
+    installRefresh: function (body) {
+      if (g.__vvReactRefresh) return;
+      var rr = {};
+      body(rr, { env: { NODE_ENV: "development" } });
+      if (typeof rr.injectIntoGlobalHook !== "function") return;
+      rr.injectIntoGlobalHook(g);
+      g.__vvReactRefresh = rr;
+    },
     update: function (next, files) {
       return apply(next, files).then(function (r) {
         if (r.reload != null) {

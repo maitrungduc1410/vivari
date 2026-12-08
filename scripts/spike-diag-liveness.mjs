@@ -319,6 +319,46 @@ console.log("\n== a shell waiting for a person says so, and the watchdog can rea
   }
 }
 
+// The same announcement, read by somebody else. A Run tab's shell does not exit when
+// its auto-run command (VV_RUN) finishes: `bun test`, a script that prints and ends,
+// or an install that fails all drop back to a prompt. The studio used to end its
+// "Installing dependencies" panel only on the tab's exit or a bound port, so for
+// those it narrated an install for ever. `kernel.onAwaiting` is how the kernel
+// worker tells it the prompt came back; what the studio relies on is the ORDER, a
+// prompt, then busy, then a prompt, because the shell draws its first prompt before
+// it starts the auto-run.
+console.log("\n== a Run shell going back to its prompt is observable (onAwaiting) ==");
+{
+  const seen = [];
+  const prev = kernel.onAwaiting;
+  let shPid = -1;
+  kernel.onAwaiting = (pid, reason) => {
+    if (pid === shPid) seen.push(reason);
+  };
+  shPid = kernel.launch("sh", [], { cwd: APP, env: { ...ENV, VV_RUN: "echo ran-it" }, tty: true });
+  const done = await new Promise((resolve) => {
+    const t0 = Date.now();
+    const tick = () => {
+      if (seen.length >= 3) return resolve(true);
+      if (Date.now() - t0 > 15000) return resolve(false);
+      setTimeout(tick, 50);
+    };
+    tick();
+  });
+  ok(done, `the shell reports its waiting state changing as the auto-run starts and ends (${JSON.stringify(seen)})`);
+  ok(
+    JSON.stringify(seen.slice(0, 3)) === JSON.stringify(["input", null, "input"]),
+    "…in the order prompt, busy, prompt, so a prompt AFTER busy means the command finished",
+  );
+  ok(kernel.procs.has(shPid), "…while the shell itself is still alive, which is why term-exit never told anyone");
+  kernel.onAwaiting = prev;
+  try {
+    kernel.signal(shPid, "SIGKILL");
+  } catch {
+    /* already gone */
+  }
+}
+
 // The third kind of waiting, and the one that arrived from a user watching a healthy
 // dev server. The React template's `vite` spawns rolldown worker threads
 // (@rolldown/binding-wasm32-wasi/wasi-worker.mjs) which park waiting for a job; all

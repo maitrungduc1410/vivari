@@ -2,6 +2,22 @@
 
 From 1.1.0 on, entries are generated from [changesets](https://github.com/changesets/changesets). `@vivari/core` and `@vivari/react` are released together under the same version.
 
+## 1.12.0
+
+### Minor Changes
+
+- [`403d5af`](https://github.com/maitrungduc1410/vivari/commit/403d5af13a725238531ad57b1d3a4327e35b7879) Thanks [@maitrungduc1410](https://github.com/maitrungduc1410)! - Bun HTML routes with `development.hmr` now hot-swap React components with their state through React Fast Refresh, with no `import.meta.hot.accept()` needed. A module whose exports are all components takes its own update, a changed hook signature remounts the component, and a module that gains a non-component export reloads the page.
+
+### Patch Changes
+
+- [`403d5af`](https://github.com/maitrungduc1410/vivari/commit/403d5af13a725238531ad57b1d3a4327e35b7879) Thanks [@maitrungduc1410](https://github.com/maitrungduc1410)! - Bun processes and `Bun.build` now compile JSX the way real Bun does: the automatic runtime (`react/jsx-dev-runtime`, or `react/jsx-runtime` in production) unless `tsconfig.json` says `"jsx": "react"`, which stays classic and honours `jsxFactory`. A React component file without `import React` used to build and then fail in the browser with `React is not defined`. Node processes keep the classic default.
+
+- [`403d5af`](https://github.com/maitrungduc1410/vivari/commit/403d5af13a725238531ad57b1d3a4327e35b7879) Thanks [@maitrungduc1410](https://github.com/maitrungduc1410)! - `Bun.Transpiler` and the JSX comment pragmas now behave like real Bun. `transformSync()` uses the automatic runtime by default and emits no `jsxDEV` import unless `autoImportJSX` is set, its `tsconfig` option selects classic JSX, and `scanImports()` reports the `react/jsx-dev-runtime` and `react` entries Bun adds for a JSX file. `@jsxRuntime`, `@jsxImportSource`, `@jsx` and `@jsxFrag` comments are read in `bun run` and `Bun.build`. The `bun-react` template now passes its tsconfig to `Bun.Transpiler`; projects created from the earlier template need the same one-line change.
+
+- [`403d5af`](https://github.com/maitrungduc1410/vivari/commit/403d5af13a725238531ad57b1d3a4327e35b7879) Thanks [@maitrungduc1410](https://github.com/maitrungduc1410)! - `process.on('uncaughtException')` now fires in a guest for a synchronous throw in the main module, `uncaughtExceptionMonitor` and `process.setUncaughtExceptionCaptureCallback()` work as in Node, and `process.exit()` inside a handler exits with its code. A throwing HTTP request handler is now an uncaught exception instead of a 400 sent to the client, so a server with no handler exits 1, as on Node.
+
+- [`403d5af`](https://github.com/maitrungduc1410/vivari/commit/403d5af13a725238531ad57b1d3a4327e35b7879) Thanks [@maitrungduc1410](https://github.com/maitrungduc1410)! - The kernel reports when a terminal's shell goes back to its prompt (`Kernel#onAwaiting`, forwarded to the page as `term-awaiting`). The studio uses it to stop showing "Installing dependencies" when a Run command finishes without starting a server, such as the Bun test template.
+
 ## 1.11.0
 
 ### Minor Changes

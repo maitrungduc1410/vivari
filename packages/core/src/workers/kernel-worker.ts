@@ -1813,6 +1813,17 @@ async function boot() {
   // ask for it. Remembered per process so each report is a comparison, not a snapshot.
   const stallVfsSeen = new Map<number, number>();
 
+  // A terminal's SHELL going back to (or leaving) its prompt. The studio needs this
+  // because a Run tab's shell does not exit when its auto-run command finishes: a
+  // `bun test` or a failed install drops back to a prompt, `term-exit` never comes,
+  // and the preview would narrate "Installing dependencies" for ever. Only the
+  // shell's own pid counts; a child's waiting is not the shell's.
+  kernel.onAwaiting = (pid, reason) => {
+    const tid = termByPid.get(pid);
+    if (tid === undefined) return;
+    post("term-awaiting", { terminalId: tid, waiting: reason === "input" });
+  };
+
   kernel.onProcStall = async (pid, info) => {
     // Every reason to stay quiet about a silent process — it is serving, its children
     // are watched instead, it announced that it is waiting, nobody is watching it any

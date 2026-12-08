@@ -279,6 +279,11 @@ export class Kernel {
     // turns "the terminal froze" into a line of text the user can act on. Reporting
     // only, never a kill: a genuinely slow `npm install` must not be terminated.
     this.onProcStall = null; // (pid, { command, args, cwd, silentMs, reported })
+    // optional (pid, reason|null): a process's announced waiting state CHANGED. A
+    // shell calls it with "input" each time it draws a prompt, which is the only
+    // signal that a command it ran (a Run button's VV_RUN) has finished while the
+    // shell itself stays up. Fires on transitions only.
+    this.onAwaiting = null;
     this.stallThresholdMs = 60000; // report a process that has been silent this long
     this.stallCheckMs = 15000; // how often to look
     this._stallTimer = null;
@@ -2213,7 +2218,16 @@ export class Kernel {
   handleAwaiting(pid, m) {
     const proc = this.procs.get(pid);
     if (!proc || !m) return;
-    proc.awaiting = m.waiting ? String(m.reason || "work") : null;
+    const next = m.waiting ? String(m.reason || "work") : null;
+    const changed = next !== proc.awaiting;
+    proc.awaiting = next;
+    if (changed && this.onAwaiting) {
+      try {
+        this.onAwaiting(pid, next);
+      } catch {
+        /* an observer must not take the kernel down */
+      }
+    }
   }
 
   // The guest ran its handler and is still here on purpose. Stand the force-kill
