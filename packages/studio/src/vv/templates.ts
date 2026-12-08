@@ -2634,10 +2634,15 @@ const server = Bun.serve({
   port,
   routes: {
     // Transpile TSX -> JS on demand and serve as an ES module (types stripped,
-    // JSX lowered to React.createElement). Imports stay bare for the importmap.
+    // JSX lowered to React.createElement). Bun.Transpiler does not read
+    // tsconfig.json by itself and defaults to the automatic JSX runtime without
+    // importing it, so the project's tsconfig ("jsx": "react") is passed in.
+    // Imports stay bare for the importmap.
     "/app.js": () => {
-      const src = require("fs").readFileSync("app.tsx", "utf8");
-      const js = new Bun.Transpiler({ loader: "tsx" }).transformSync(src);
+      const fs = require("fs");
+      const src = fs.readFileSync("app.tsx", "utf8");
+      const tsconfig = fs.readFileSync("tsconfig.json", "utf8");
+      const js = new Bun.Transpiler({ loader: "tsx", tsconfig }).transformSync(src);
       return new Response(js, { headers: { "content-type": "application/javascript; charset=utf-8" } });
     },
     "/": () => new Response(INDEX_HTML, { headers: { "content-type": "text/html; charset=utf-8" } }),

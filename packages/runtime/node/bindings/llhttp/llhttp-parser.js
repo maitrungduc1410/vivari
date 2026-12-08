@@ -22,6 +22,11 @@ import {
   METHODS,
 } from "./constants.js";
 
+// A failure of llhttp itself (a trap in the wasm), as opposed to an error a JS
+// callback threw through it. Only the former is a parse error.
+const isParserTrap = (e) =>
+  typeof WebAssembly !== "undefined" && WebAssembly.RuntimeError && e instanceof WebAssembly.RuntimeError;
+
 export function createLlhttpBinding() {
   const B = () => globalThis.Buffer;
 
@@ -290,6 +295,13 @@ export function createLlhttpBinding() {
       try {
         ret = wasm.llhttp_execute(this.ptr, bufPtr, buf.length);
       } catch (e) {
+        // Only a trap inside llhttp is the parser's own failure. Anything else was
+        // thrown by a JS callback lib/ installed, which is user code one frame up
+        // (a server's 'request' handler runs inside kOnHeadersComplete), and
+        // node_http_parser.cc rethrows those. Returning it turned a throwing
+        // request handler into a parse error: the client got a 400, the server's
+        // process.on('uncaughtException') never ran, and nothing was reported.
+        if (!isParserTrap(e)) throw e;
         return e instanceof Error ? e : new Error(String(e));
       } finally {
         currentParser = prevParser;
@@ -328,6 +340,7 @@ export function createLlhttpBinding() {
       try {
         ret = wasm.llhttp_finish(this.ptr);
       } catch (e) {
+        if (!isParserTrap(e)) throw e;
         return e instanceof Error ? e : new Error(String(e));
       } finally {
         currentParser = prevParser;

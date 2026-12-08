@@ -82,9 +82,11 @@
 // throws instead of being silently ignored. Build plugins may be async — a build
 // is a Promise already.
 
-import { transpileTypeScript } from "../typescript-transform.js";
+import { transpileTypeScript, findTsconfigCompilerOptions, jsxOptionsFromTsconfig } from "../typescript-transform.js";
 import { transpileEsm, transpileEsmLive, esmBindingImportSpecs, rewriteCjsDynamicImport } from "../esm.js";
 import { HMR_RUNTIME } from "./bun-hmr.js";
+import { refreshTransform } from "./bun-refresh.js";
+import { REACT_REFRESH_RUNTIME_SOURCE } from "../node/vendor/react-refresh-runtime.js";
 import { parse as lexModule } from "../node/vendor/es-module-lexer.js";
 import { wyhash } from "./bun-hash.js";
 
@@ -632,7 +634,7 @@ export function scanRequireCalls(src) {
  * it depends on. Returns { code, kind, requires, exportNames, starFrom }.
  * `kind` is "esm" or "cjs" and decides the factory signature at codegen time.
  */
-export function transformModule({ source, filename, loader, define }) {
+export function transformModule({ source, filename, loader, define, refresh, jsx }) {
   let code = source;
   let exportNames = [];
   let starFrom = [];
@@ -662,11 +664,18 @@ export function transformModule({ source, filename, loader, define }) {
   // TS/JSX first, exactly as module.js compile() orders it: the ESM pass must see
   // plain ECMAScript, and the type stripper must see the original annotations.
   if (loader === "ts" || loader === "tsx" || loader === "jsx") {
-    code = transpileTypeScript(code, filename);
+    code = transpileTypeScript(code, filename, jsx);
   }
   // Plain `.js`/`.mjs`/`.cjs` is left alone, exactly as module.js compile() leaves
   // it: routing ordinary JavaScript through the type stripper is what that gate
   // exists to prevent (see typescript-transform.js).
+
+  // React Fast Refresh registrations, on a page bundle built for HMR. On plain
+  // ECMAScript, like the ESM pass, and before it, so `export` is still syntax.
+  if (refresh) {
+    const out = refreshTransform(code, { Parser: refresh, jsx: loader === "jsx" || loader === "tsx" });
+    if (out != null) code = out;
+  }
 
   // Export names come from the POST-TS, PRE-rewrite source: that is the last point
   // where `export` is still syntax. They are what an `format: "esm"` bundle
@@ -733,6 +742,32 @@ export function transformModule({ source, filename, loader, define }) {
  */
 export async function bundleEntry({ entry, entrySpec, config, host, hooks }) {
   const { fs, path, resolve } = host;
+  // acorn is what the Fast Refresh transform parses with, and only a page bundle
+  // built for HMR needs it, so it loads then (the debugger loads it the same way).
+  const refreshParser = config.hmr ? (await import("../vendor/acorn.mjs")).Parser : null;
+  // JSX the way `bun build` lowers it: the automatic runtime unless the nearest
+  // tsconfig says `"jsx": "react"`, and jsxDEV unless this is a production
+  // build (NODE_ENV defined as "production", which is what Bun.serve's
+  // production pages and `--production` set).
+  const nodeEnv = config.define && config.define["process.env.NODE_ENV"];
+  const production = nodeEnv === '"production"' || nodeEnv === "'production'";
+  const tsconfigByDir = new Map();
+  const jsxFor = (file) => {
+    const dir = path.dirname(file);
+    if (!tsconfigByDir.has(dir)) {
+      let co = null;
+      try {
+        co = findTsconfigCompilerOptions(dir, {
+          readFile: (p) => fs.readFileSync(p, "utf8"),
+          isFile: (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } },
+          dirname: path.dirname,
+          join: path.join,
+        });
+      } catch {}
+      tsconfigByDir.set(dir, co);
+    }
+    return jsxOptionsFromTsconfig(tsconfigByDir.get(dir), { bun: true, production });
+  };
   const logs = [];
   const error = (message, position) => { logs.push(makeLog("error", message, position)); };
 
@@ -852,7 +887,16 @@ export async function bundleEntry({ entry, entrySpec, config, host, hooks }) {
 
     let transformed;
     try {
-      transformed = transformModule({ source, filename: id, loader, define: config.define });
+      transformed = transformModule({
+        source,
+        filename: id,
+        loader,
+        define: config.define,
+        jsx: loader === "jsx" || loader === "tsx" ? jsxFor(id) : undefined,
+        // A dependency is someone else's compiled output: react-refresh/babel is
+        // not run over node_modules either.
+        refresh: refreshParser && loader !== "json" && loader !== "text" && !/[\\/]node_modules[\\/]/.test(id) ? refreshParser : null,
+      });
     } catch (e) {
       error(`Failed to transform ${id}: ${(e && e.message) || e}`, { file: id });
       modules.delete(id);
@@ -1037,6 +1081,11 @@ function emitBundle({ entryRecord, order, externals, config, logs, path }) {
   if (config.hmr) {
     parts.push(HMR_PRELUDE);
     parts.push(`var __vv_hmr = ${HMR_RUNTIME}(__vv_defs, __vv_cache, __vv_load, ${JSON.stringify(entryRecord.id)});`);
+    // React's refresh runtime has to hook the page before react-dom loads, so it
+    // is installed here, ahead of every module, when the page uses React.
+    if (order.some((m) => /[\\/]node_modules[\\/]react-dom[\\/]/.test(m.id))) {
+      parts.push(`__vv_hmr.installRefresh(function (exports, process) {\n${REACT_REFRESH_RUNTIME_SOURCE}\n});`);
+    }
   } else {
     parts.push(RUNTIME_PRELUDE);
   }

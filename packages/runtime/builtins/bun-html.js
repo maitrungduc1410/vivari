@@ -26,9 +26,9 @@
 // import.meta.hot.accept(); if there is none, the page reloads, which is also
 // what Bun does. An edited stylesheet is swapped in place, an edited HTML file
 // reloads, and a build error is printed in the page's console without touching
-// it. React Fast Refresh is NOT done: Bun swaps components without an accept()
-// call, and here such an edit reloads the page. That gap is said once per
-// process. The client half is hmrClientLine(), prepended to each dev client
+// it. A module that exports only React components is a boundary of its own and
+// is swapped by React Fast Refresh, with its state kept, as under Bun (see
+// ./bun-refresh.js). The client half is hmrClientLine(), prepended to each dev client
 // bundle rather than injected as its own tag, because Hamur copies the page's
 // tags into its own shell and an extra inline script would not come along.
 //
@@ -390,13 +390,6 @@ export function createHtmlPages({ build, fs, path, cwd, bunfig, loadPlugin, warn
 
   return {
     async serve(bundle, { development, hmr }) {
-      if (development && hmr) {
-        warn(
-          "html-hmr",
-          "Bun.serve: hot module replacement works through import.meta.hot, but React Fast Refresh is not " +
-            "implemented in the Vivari shim, so an edit with no import.meta.hot.accept() above it reloads the page.",
-        );
-      }
       const index = bundle.index;
       // Keyed by mode too: the dev and production pages of one file have
       // different URLs, and two servers in one process may use both.

@@ -4,7 +4,7 @@
 
 import { createSyscalls } from "./fs-client.js";
 import { interruptView, takePendingSignals } from "../protocol/syscall.js";
-import { createEventLoop } from "./loop.js";
+import { createEventLoop, CAPTURE_FN } from "./loop.js";
 import { createSignalDelivery } from "./signals.js";
 import { createNodeModules } from "./node/loader.js";
 import { createOs } from "./builtins/os.js";
@@ -387,6 +387,36 @@ export function createRuntime({
     syscalls.kill(targetPid | 0, signal);
     return true;
   };
+
+  // The capture callback replaces 'uncaughtException' for as long as it is set
+  // (the loop reads it in raise()). Node's validation order is kept: the type is
+  // checked before "already set", so a bad argument says so even while one is
+  // active. Messages are Node's, measured on the host.
+  Object.defineProperty(process, CAPTURE_FN, { value: null, writable: true, enumerable: false, configurable: true });
+  process.setUncaughtExceptionCaptureCallback = (fn) => {
+    if (fn === null) {
+      process[CAPTURE_FN] = null;
+      return;
+    }
+    if (typeof fn !== "function") {
+      let shown;
+      try {
+        shown = typeof fn + " (" + String(fn) + ")";
+      } catch {
+        shown = typeof fn;
+      }
+      const e = new TypeError('The "fn" argument must be of type function or null. Received type ' + shown);
+      e.code = "ERR_INVALID_ARG_TYPE";
+      throw e;
+    }
+    if (process[CAPTURE_FN] !== null) {
+      const e = new Error("`process.setupUncaughtExceptionCapture()` was called while a capture callback was already active");
+      e.code = "ERR_UNCAUGHT_EXCEPTION_CAPTURE_ALREADY_SET";
+      throw e;
+    }
+    process[CAPTURE_FN] = fn;
+  };
+  process.hasUncaughtExceptionCaptureCallback = () => process[CAPTURE_FN] !== null;
 
   // Node's names for what keeps the loop alive: the ref'd handles, then one
   // "Timeout" per ref'd timer and one "Immediate" per pending ref'd immediate, as
@@ -2004,6 +2034,10 @@ export function createRuntime({
   // through the loader rather than a bare `new Function` is that it then answers about
   // the same program that would actually run: types stripped, ESM rewritten.
   globalThis.__ocCheckSyntax = (filename, source) => moduleSystem.checkSyntax(filename, source);
+  // For a launcher that runs the user's entry itself and must hand a throw from
+  // it to the guest's handlers with a specific origin (bun reports a synchronous
+  // throw from the entry as 'unhandledRejection'; see programs/bun.js runFile).
+  globalThis.__ocRaiseUncaught = (err, origin) => loop.raiseUncaught(err, origin);
 
   // Dynamic-import escape hatch. Libraries that ship dual ESM/CJS sometimes build
   // a dynamic import at runtime to dodge transpiler rewrites - piscina & tinypool
@@ -2454,7 +2488,13 @@ export function createRuntime({
         started = moduleSystem.runMain(entry);
       } catch (err) {
         if (err && err.__processExit !== undefined) return finish(err.__processExit);
-        throw err;
+        // A throw from the entry's synchronous body is an uncaught exception like
+        // any other: Node gives the guest's 'uncaughtException' handler a chance
+        // and, if it handles it, KEEPS RUNNING — a timer the entry armed before it
+        // threw still fires. Rethrowing here skipped the handler and exited 1, so
+        // `process.on('uncaughtException', log); throw x` died where Node logs.
+        // With no handler, raise() prints and exits 1, as before.
+        loop.raiseUncaught(err);
       }
       // A top-level-await entry evaluates to a Promise. Do NOT block on it before
       // driving the loop - its awaits may depend on timers/microtasks the loop

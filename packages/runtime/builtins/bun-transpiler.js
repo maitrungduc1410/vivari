@@ -34,20 +34,30 @@
 // sorted (by UTF-16 code unit, so `["A","B","a","b"]`), which is Bun's order and
 // not the source's.
 //
-// DIVERGENCES, both because our transform is not Bun's:
+// JSX, measured on bun 1.3.14:
 //
-//   * A .jsx/.tsx file that actually uses JSX gets two extra require-calls from
-//     real Bun's scanImports — `react/jsx-runtime` and `react` — injected by its
-//     automatic JSX runtime. Ours emits classic `React.createElement`, which
-//     introduces no specifier at all (the `React` binding comes from the file's
-//     own import), so those two are absent. Emitting them anyway would report a
-//     dependency that nothing in Vivari would ever load.
+//   * transformSync/transform use the AUTOMATIC runtime unless the `tsconfig`
+//     OPTION says `"jsx": "react"` (the project's tsconfig.json on disk is not
+//     read). The calls are `jsxDEV`, or `jsx` when `define` sets NODE_ENV to
+//     "production", and NO import for them is emitted unless `autoImportJSX` is
+//     true, so the default output references a binding nothing defines. That is
+//     Bun's behaviour and it is reproduced, not repaired: code that works here
+//     and breaks under real Bun is the failure this shim exists to avoid. The
+//     names differ (`_jsxDEV` here, `jsxDEV_7x81h0kn` in Bun).
+//   * The JSX comment pragmas apply (see readJsxPragmas).
+//   * scanImports() of a file that uses JSX ends with two require-calls,
+//     `react/jsx-dev-runtime` (or `react/jsx-runtime` in production) and
+//     `react`, whatever the runtime or `@jsxImportSource` says. scan() reports
+//     neither.
+//
+// DIVERGENCE, because our scanner is not Bun's:
+//
 //   * The scanner is a lexer, not a parser, so source that is genuinely invalid
 //     can still scan cleanly where Bun raises. A parse failure throws an Error
 //     naming the position; Bun throws a `BuildMessage`, which is a class we have
 //     no way to reproduce faithfully.
 
-import { transpileTypeScript } from "../typescript-transform.js";
+import { transpileTypeScript, jsxOptionsFromTsconfig, parseJsonc } from "../typescript-transform.js";
 import { parse as lexModule } from "../node/vendor/es-module-lexer.js";
 import { scanRequireCalls } from "./bun-build.js";
 
@@ -99,6 +109,36 @@ function lineColumn(src, idx) {
 }
 
 /**
+ * The JSX options a Transpiler's own options imply. Only the `tsconfig` OPTION
+ * counts (an object or its JSON text); real Bun does not read tsconfig.json.
+ */
+export function transpilerJsx(opts) {
+  const o = opts || {};
+  let co = null;
+  if (typeof o.tsconfig === "string") {
+    try { co = (parseJsonc(o.tsconfig) || {}).compilerOptions || null; } catch { co = null; }
+  } else if (o.tsconfig && typeof o.tsconfig === "object") {
+    co = o.tsconfig.compilerOptions || null;
+  }
+  const production = !!(o.define && o.define["process.env.NODE_ENV"] === '"production"');
+  return { ...jsxOptionsFromTsconfig(co, { bun: true, production }), production };
+}
+
+// The import Sucrase prepends for the automatic runtime, which Bun does not emit
+// unless autoImportJSX is set. Matched by its local names, which a user's own
+// import would not use.
+const INJECTED_JSX_IMPORT = /import \{(?:jsxDEV as _jsxDEV|jsxs? as _jsxs?)[^}]*\} from "[^"]*";/;
+
+export function transpilerTransform(src, ext, opts) {
+  const jsx = transpilerJsx(opts);
+  const out = transpileTypeScript(src, "input" + ext, { ...jsx, keepUnusedImports: true });
+  return opts && opts.autoImportJSX ? out : out.replace(INJECTED_JSX_IMPORT, "");
+}
+
+// A specifier no package can have, so the probe import below is recognisable.
+const JSX_PROBE = "\0vv-jsx-probe";
+
+/**
  * Everything both methods need, once: the type-stripped source, its ESM imports
  * and exports, and its require calls — merged into one source-ordered list that
  * each method then filters. Kept separate from the class so the offline spike can
@@ -109,7 +149,17 @@ export function scanSource(code, loader, method = "scan") {
   const ext = resolveLoaderExt(loader) || ".tsx";
   // `.js` is left alone for the same reason module.js leaves it alone: routing
   // plain JavaScript through the type stripper is what that gate prevents.
-  const js = ext === ".js" ? src : transpileTypeScript(src, "input" + ext, { keepUnusedImports: true });
+  // JSX is lowered to the automatic runtime under a probe source, so whether the
+  // file uses JSX at all is read off whether the probe import appeared.
+  const js =
+    ext === ".js"
+      ? src
+      : transpileTypeScript(src, "input" + ext, {
+          keepUnusedImports: true,
+          jsxRuntime: "automatic",
+          jsxImportSource: JSX_PROBE,
+          jsxPragmas: false,
+        });
 
   let lexed;
   try {
@@ -132,11 +182,13 @@ export function scanSource(code, loader, method = "scan") {
   }
   for (const r of scanRequireCalls(js)) found.push(r);
   found.sort((a, b) => a.pos - b.pos);
+  const usesJsx = found.some((f) => f.path.startsWith(JSX_PROBE + "/"));
 
   return {
+    usesJsx,
     // Bun sorts; the lexer reports source order.
     exports: exports.map((e) => e.n).filter((n) => typeof n === "string").sort(),
-    found,
+    found: found.filter((f) => !f.path.startsWith(JSX_PROBE + "/")),
   };
 }
 
@@ -147,9 +199,14 @@ export function bunScan(code, loader) {
   return { exports, imports: strip(found, "require-call") };
 }
 
-export function bunScanImports(code, loader) {
-  const { found } = scanSource(code, loader, "scanImports");
-  return strip(found, "require-resolve");
+export function bunScanImports(code, loader, opts) {
+  const { found, usesJsx } = scanSource(code, loader, "scanImports");
+  const out = strip(found, "require-resolve");
+  if (usesJsx) {
+    const prod = transpilerJsx(opts).production;
+    out.push({ kind: "require-call", path: prod ? "react/jsx-runtime" : "react/jsx-dev-runtime" }, { kind: "require-call", path: "react" });
+  }
+  return out;
 }
 
 export function makeTranspilerClass() {
@@ -163,10 +220,10 @@ export function makeTranspilerClass() {
     transformSync(code, loaderOrOpts) {
       const loader = typeof loaderOrOpts === "string" ? loaderOrOpts : this._opts.loader;
       const ext = resolveLoaderExt(loader) || ".tsx";
-      return transpileTypeScript(decodeSource(code, "transformSync"), "input" + ext, { keepUnusedImports: true });
+      return transpilerTransform(decodeSource(code, "transformSync"), ext, this._opts);
     }
     async transform(code, loader) { return this.transformSync(code, loader); }
     scan(code, loader) { return bunScan(code, loader === undefined ? this._opts.loader : loader); }
-    scanImports(code, loader) { return bunScanImports(code, loader === undefined ? this._opts.loader : loader); }
+    scanImports(code, loader) { return bunScanImports(code, loader === undefined ? this._opts.loader : loader, this._opts); }
   };
 }

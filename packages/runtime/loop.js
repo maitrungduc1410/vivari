@@ -22,6 +22,11 @@
 
 import { formatUncaught } from "./error-stack.js";
 
+// Where process.setUncaughtExceptionCaptureCallback() keeps its function
+// (builtins/process.js sets it, raise() below reads it). A registry symbol so the
+// two files agree without one importing the other.
+export const CAPTURE_FN = Symbol.for("vivari.uncaughtExceptionCaptureFn");
+
 // Capture the host timer + macrotask primitives BEFORE the runtime overrides the
 // globals with our own versions (this module is imported before that happens).
 const hostSetTimeout = globalThis.setTimeout.bind(globalThis);
@@ -167,11 +172,32 @@ export function createEventLoop({ isAlive, doNet, doChildren, doThreads, doWatch
     }
     let delivered = false;
     try {
-      if (typeof process.listenerCount === "function" && process.listenerCount("uncaughtException") > 0) {
+      // Node's order (lib/internal/process/execution.js): the monitor first, and
+      // always, whether or not anything will handle the error; then the capture
+      // callback if one is set (it replaces the event, it does not precede it);
+      // then 'uncaughtException'. The monitor is how a logger sees a crash it is
+      // not allowed to prevent, so it has to fire on the fatal path too.
+      if (typeof process.emit === "function") process.emit("uncaughtExceptionMonitor", e, origin);
+      const capture = typeof process[CAPTURE_FN] === "function" ? process[CAPTURE_FN] : null;
+      if (capture) {
+        delivered = true;
+        capture(e);
+      } else if (typeof process.listenerCount === "function" && process.listenerCount("uncaughtException") > 0) {
         delivered = true;
         process.emit("uncaughtException", e, origin);
       }
     } catch (inner) {
+      // A handler that calls process.exit() is exiting, not failing. It used to be
+      // read as a handler that threw, so `process.on('uncaughtException', () =>
+      // process.exit(0))` exited 1 with the exit sentinel printed as a crash.
+      if (inner && inner.__processExit !== undefined) {
+        if (!exiting) {
+          exiting = true;
+          exitCode = inner.__processExit;
+        }
+        wake();
+        return;
+      }
       // A handler that throws is fatal in Node, and both errors are worth seeing:
       // the original explains what went wrong, the second explains why the
       // handler did not save you.
@@ -211,6 +237,14 @@ export function createEventLoop({ isAlive, doNet, doChildren, doThreads, doWatch
         return;
       }
     } catch (inner) {
+      if (inner && inner.__processExit !== undefined) {
+        if (!exiting) {
+          exiting = true;
+          exitCode = inner.__processExit;
+        }
+        wake();
+        return;
+      }
       reportError(reason);
       raise(inner, "unhandledRejection");
       return;

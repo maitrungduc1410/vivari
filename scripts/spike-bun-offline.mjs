@@ -5,7 +5,7 @@
 //   node scripts/spike-bun-offline.mjs
 
 import { createRequire } from "node:module";
-import { transpileTypeScript, maybeTranspileTypeScript } from "../packages/runtime/typescript-transform.js";
+import { transpileTypeScript, maybeTranspileTypeScript, jsxOptionsFromTsconfig, readJsxPragmas } from "../packages/runtime/typescript-transform.js";
 import {
   createBunRuntime,
   compileRoutes,
@@ -43,7 +43,7 @@ import {
 import { createSleepSync } from "../packages/runtime/builtins/bun-sleep.js";
 // Bun.Transpiler's scan family, exported for the same reason: the answers are
 // pinned to a real Bun binary's, and both are pure functions of a source string.
-import { bunScan, bunScanImports } from "../packages/runtime/builtins/bun-transpiler.js";
+import { bunScan, bunScanImports, transpilerTransform } from "../packages/runtime/builtins/bun-transpiler.js";
 // The pure halves of the bun:test runner. They are exported precisely so this
 // tier can pin them against bytes captured from a real `bun test` — see the
 // Phase 5A sections at the end of this file.
@@ -92,6 +92,7 @@ import {
   PluginHost,
 } from "../packages/runtime/builtins/bun-build.js";
 // The HTML-import half Bun.serve uses for an HTMLBundle route. See bun-html.js.
+import { refreshTransform } from "../packages/runtime/builtins/bun-refresh.js";
 import { HTMLBundle, isHtmlBundle, scanHtml, rewriteHtml, readServeStatic, createHtmlPages, LIVE_RELOAD_CLIENT, textFrame, HMR_PATH } from "../packages/runtime/builtins/bun-html.js";
 // The Bun.spawn({ ipc }) channel's pure halves: the framing and the two
 // serialization modes. See the framing block at the bottom of this file for why
@@ -444,6 +445,49 @@ console.log("== reported react.tsx inline prop type ==");
   ok(m.Component({ message: "hi" }).c === "hi", "component runs after inline prop-type strip");
 }
 
+console.log("== JSX runtime per tsconfig (jsxOptionsFromTsconfig) ==");
+{
+  const tsx = "export const A = () => <i>x</i>;";
+  const nodeDefault = transpileTypeScript(tsx, "a.tsx", jsxOptionsFromTsconfig(null, { bun: false }));
+  ok(/React\.createElement/.test(nodeDefault) && !/jsx-dev-runtime/.test(nodeDefault), "a node process with no tsconfig keeps classic React.createElement, as tsx and esbuild do");
+  const bunDefault = transpileTypeScript(tsx, "a.tsx", jsxOptionsFromTsconfig(null, { bun: true }));
+  ok(/react\/jsx-dev-runtime/.test(bunDefault) && !/React\.createElement/.test(bunDefault), "a bun process with no tsconfig uses the automatic dev runtime");
+  ok(/react\/jsx-runtime"/.test(transpileTypeScript(tsx, "a.tsx", jsxOptionsFromTsconfig(null, { bun: true, production: true }))), "…and NODE_ENV=production switches it to react/jsx-runtime");
+  ok(/preact\/jsx-dev-runtime/.test(transpileTypeScript(tsx, "a.tsx", jsxOptionsFromTsconfig({ jsx: "preserve", jsxImportSource: "preact" }, { bun: true }))), "…\"preserve\" is still automatic under bun, and jsxImportSource is honoured");
+  ok(/react\/jsx-dev-runtime/.test(transpileTypeScript(tsx, "a.tsx", jsxOptionsFromTsconfig({ jsx: "react-jsxdev" }, { bun: false }))), "a node process opts into the automatic runtime with \"react-jsxdev\"");
+  const lines = transpileTypeScript("const a = 1;\nexport const A = () => <i>x</i>;\nthrow new Error('L3');", "a.tsx", jsxOptionsFromTsconfig(null, { bun: true })).split("\n");
+  ok(lines.length === 3 && /L3/.test(lines[2]), "the injected import keeps every line where it was");
+}
+
+console.log("== JSX comment pragmas (measured on bun 1.3.14) ==");
+{
+  const bun = (src, co) => transpileTypeScript(src, "a.tsx", jsxOptionsFromTsconfig(co || null, { bun: true }));
+  const P = (src) => JSON.stringify(readJsxPragmas(src));
+  ok(P("/** @jsxImportSource preact */") === '{"importSource":"preact"}', "a block comment's @jsxImportSource is read");
+  ok(P("// @jsxRuntime classic\n// @jsx h") === '{"runtime":"classic","jsx":"h"}', "line comments, one pragma each");
+  ok(P("/* @jsx h @jsxFrag Frag */") === '{"jsx":"h","jsxFrag":"Frag"}', "two pragmas in one comment");
+  ok(readJsxPragmas('const s = "/* @jsx h */"; const t = `// @jsx q ${ {a:1}.a }`;') === null, "text inside strings and templates is not a pragma");
+  ok(P('const r = /"/; /* @jsx h */') === '{"jsx":"h"}', "a quote inside a regex does not hide a later pragma");
+  ok(/preact\/jsx-dev-runtime/.test(bun("/** @jsxImportSource preact */\nconst a = <i/>;")), "@jsxImportSource switches the automatic runtime's package");
+  ok(!/\bh\(/.test(bun("/** @jsx h */\nconst a = <i/>;")), "@jsx alone does nothing under the automatic runtime");
+  ok(/React\.createElement/.test(bun("/** @jsxRuntime classic */\nconst a = <i/>;")), "@jsxRuntime classic switches the file to classic");
+  ok(/React\.createElement/.test(bun("/** @jsxImportSource preact */\nconst a = <i/>;", { jsx: "react" })), "@jsxImportSource does not override a classic tsconfig");
+  ok(/h\(React\.Fragment/.test(bun("/** @jsx h */\nconst a = <><i/></>;", { jsx: "react" })), "@jsx sets the factory under classic, the fragment stays");
+  ok(/jsx-dev-runtime/.test(bun("/** @jsxRuntime automatic */\nconst a = <i/>;", { jsx: "react" })), "@jsxRuntime automatic overrides a classic tsconfig");
+}
+
+console.log("== Bun.Transpiler JSX (measured on bun 1.3.14) ==");
+{
+  const tsx = "const a = <><i/></>;";
+  const def = transpilerTransform(tsx, ".tsx", {});
+  ok(/_jsxDEV\(/.test(def) && !/import /.test(def), "default: automatic dev calls, and no import for them (Bun leaves the binding unbound)");
+  ok(/import \{jsxDEV as _jsxDEV[^}]*\} from "preact\/jsx-dev-runtime"/.test(transpilerTransform("/** @jsxImportSource preact */\n" + tsx, ".tsx", { autoImportJSX: true })), "autoImportJSX emits the import, honouring the pragma");
+  ok(/_jsx\(/.test(transpilerTransform(tsx, ".tsx", { define: { "process.env.NODE_ENV": '"production"' }, autoImportJSX: true })) && /react\/jsx-runtime"/.test(transpilerTransform(tsx, ".tsx", { define: { "process.env.NODE_ENV": '"production"' }, autoImportJSX: true })), "a production define switches to jsx-runtime");
+  ok(/h\(F,/.test(transpilerTransform(tsx, ".tsx", { tsconfig: { compilerOptions: { jsx: "react", jsxFactory: "h", jsxFragmentFactory: "F" } } })), "the tsconfig option (object) selects classic with its factories");
+  ok(/React\.createElement/.test(transpilerTransform(tsx, ".tsx", { tsconfig: '{ // jsonc\n "compilerOptions": { "jsx": "react", } }' })), "…and as JSONC text");
+  ok(transpilerTransform('import x from "y"; const a = 1;', ".tsx", {}) === 'import x from "y"; const a = 1;', "a file with no JSX is untouched by the import strip");
+}
+
 console.log("== Bun.serve route matcher ==");
 {
   const RES = (tag) => ({ __tag: tag, arrayBuffer() {} }); // stand-in for a static Response
@@ -716,7 +760,7 @@ console.log("== React (Bun) app.tsx transpiles + parses ==");
     'const root = document.getElementById("root");',
     "if (root) createRoot(root).render(<App />);",
   ].join("\n");
-  const out = new (createBunRuntime({ process: { env: {}, argv: [], cwd: () => "/" }, Buffer, require: nodeRequire }).Bun.Transpiler)({ loader: "tsx" }).transformSync(appTsx);
+  const out = new (createBunRuntime({ process: { env: {}, argv: [], cwd: () => "/" }, Buffer, require: nodeRequire }).Bun.Transpiler)({ loader: "tsx", tsconfig: '{ "compilerOptions": { "jsx": "react" } }' }).transformSync(appTsx);
   ok(/React\.createElement/.test(out), "JSX lowered to React.createElement");
   ok(!/:\s*CounterProps\b/.test(out) && !/useState<number>/.test(out), "typed prop + generic stripped");
   ok(/import React, \{ useState \} from "react"/.test(out), "bare ESM react import preserved for importmap");
@@ -4457,6 +4501,33 @@ console.log("== Bun.build: a real bundle that runs (multi-file + npm dep + JSON)
     const bin = await Bun.build({ entrypoints: ["./src/withbin.ts"], target: "node", root: "./src" });
     ok(!bin.success && bin.logs.some((l) => /No loader for/.test(l.message) && /data\.bin/.test(l.message)), "an unsupported file type is a build error naming the file, not a silently dropped import");
 
+    // JSX follows Bun's defaults, measured on bun 1.3.14: with no tsconfig (and for
+    // "react-jsx" and even "preserve") a .tsx is lowered to the AUTOMATIC runtime,
+    // `jsxDEV` from react/jsx-dev-runtime, so a component file needs no React
+    // import. Only "jsx": "react" is classic, and there jsxFactory is honoured. A
+    // production build uses react/jsx-runtime. This used to lower everything to
+    // `React.createElement`, so the React page a user wrote exactly as Bun's docs
+    // show rendered blank with `React is not defined`.
+    w("node_modules/react/package.json", JSON.stringify({ name: "react", version: "19.0.0", main: "index.js" }));
+    w("node_modules/react/index.js", "exports.createElement = () => ({ via: 'createElement' });");
+    w("node_modules/react/jsx-dev-runtime.js", "exports.Fragment = 'F'; exports.jsxDEV = (t, p) => ({ via: 'jsxDEV', t, kids: p.children });");
+    w("node_modules/react/jsx-runtime.js", "exports.Fragment = 'F'; exports.jsx = exports.jsxs = (t, p) => ({ via: 'jsx', t, kids: p.children });");
+    w("jsx/app.tsx", "export const App = () => <b>hi</b>;");
+    const call = (mod) => { try { return mod && mod.App ? mod.App() : { via: "no App export" }; } catch (e) { return { via: "threw: " + e.message }; } };
+    const auto = await Bun.build({ entrypoints: ["./jsx/app.tsx"], target: "node", format: "cjs", root: "./jsx" });
+    const autoOut = auto.success ? run(await auto.outputs[0].text()) : { __threw: auto.logs.map((l) => l.message).join("; ") };
+    const autoRes = autoOut.__threw ? { via: autoOut.__threw } : call(autoOut);
+    ok(autoRes.via === "jsxDEV" && autoRes.kids === "hi",
+      "a .tsx with no React import and no tsconfig builds to the automatic dev runtime and runs: " + JSON.stringify(autoRes));
+    const prod = await Bun.build({ entrypoints: ["./jsx/app.tsx"], target: "node", format: "cjs", root: "./jsx", define: { "process.env.NODE_ENV": '"production"' } });
+    const prodOut = prod.success ? run(await prod.outputs[0].text()) : {};
+    ok(call(prodOut).via === "jsx", "…and a production build uses react/jsx-runtime");
+    w("jsxc/tsconfig.json", '{ "compilerOptions": { /* classic */ "jsx": "react", "jsxFactory": "h", } }');
+    w("jsxc/app.tsx", "const h = (t, p, c) => ({ via: 'h', t, kids: c }); export const App = () => <b>hi</b>;");
+    const classic = await Bun.build({ entrypoints: ["./jsxc/app.tsx"], target: "node", format: "cjs", root: "./jsxc" });
+    const classicOut = classic.success ? run(await classic.outputs[0].text()) : {};
+    ok(call(classicOut).via === "h", "…while \"jsx\": \"react\" in a (JSONC) tsconfig stays classic and honours jsxFactory");
+
     // Build-time plugins: onResolve into a namespace + onLoad supplying it, and an
     // onLoad that changes how a real file on disk is read. Both async, because a
     // build may await (unlike a runtime plugin — see below).
@@ -4692,7 +4763,7 @@ console.log("== Bun.build for a dev server: source maps, CSS, metafile, cycles, 
     const jsBody = js ? await pages.asset(js[1]).text() : "";
     ok(/from-plugin/.test(jsBody) && /development/.test(jsBody) && /"F"/.test(jsBody) && !/import\.meta\.hot \?/.test(jsBody) && /\(__vv_hot \? "-hot"/.test(jsBody), "the script was bundled with the bunfig plugin and define, NODE_ENV inlined and import.meta.hot replaced");
     ok(css && /h1 \{ color: blue \}/.test(await pages.asset(css[1]).text()), "…and the stylesheet is served from its asset URL");
-    ok(pageWarn.includes("html-hmr"), "…and that React Fast Refresh is missing (an edit with no accept() above it reloads) is said out loud");
+    ok(!pageWarn.includes("html-hmr"), "…and no warning that React Fast Refresh is missing, since it is not");
     ok(jsBody.startsWith(LIVE_RELOAD_CLIENT) && !LIVE_RELOAD_CLIENT.includes("\n"), "the dev client bundle starts with the HMR client, on its first line so source-map lines hold");
     ok(/__vv_hot/.test(jsBody) && /__vvBunHmr/.test(jsBody), "…and carries the HMR runtime, with import.meta.hot defined to the module's own handle");
 
@@ -4890,6 +4961,116 @@ console.log("== Bun.build for a dev server: source maps, CSS, metafile, cycles, 
       await other.send({ type: "update", entry: "not-this-page", url: "/_bun/hmr-update/x.js", files: ["x.ts"] });
       ok(other.reloads === 0 && other.imports.length === 0, "an update for another page's bundle is left alone");
       hotPages.close();
+    }
+
+    // React Fast Refresh, through the vendored react-refresh runtime and a
+    // stand-in react-dom that does what the real one does with it: registers a
+    // renderer on the devtools hook, commits a root, and on a refresh asks the
+    // runtime which family each component now resolves to. Whether React then
+    // keeps a component's state is React's business; what is pinned here is the
+    // part that is ours: an edited component's family is UPDATED (state kept)
+    // when its hooks are the same and STALE (remounted) when they are not, the
+    // page does not reload, and a module that stops exporting only components
+    // reloads instead.
+    {
+      const vm = nodeRequire("node:vm");
+      const EventEmitter = nodeRequire("node:events");
+      const rf = (f, t) => w("rf/" + f, t);
+      rf("index.html", '<html><head><script type="module" src="./main.tsx"></script></head><body></body></html>');
+      rf("node_modules/react/package.json", '{"name":"react","main":"index.js"}');
+      rf("node_modules/react/index.js", "exports.useState = function (v) { return [v, function () {}]; };\nexports.useRef = function (v) { return { current: v }; };\nexports.memo = function (t) { return { $$typeof: Symbol.for(\"react.memo\"), type: t, compare: null }; };");
+      rf("node_modules/react-dom/package.json", '{"name":"react-dom","main":"index.js"}');
+      rf("node_modules/react-dom/index.js", [
+        "var hook = globalThis.__REACT_DEVTOOLS_GLOBAL_HOOK__ || { inject: function () { return 0; }, onCommitFiberRoot: function () {} };",
+        "var resolve = function (t) { return t; };",
+        "globalThis.refreshes = [];",
+        "var id = hook.inject({ scheduleRefresh: function (root, u) { globalThis.refreshes.push(u); }, setRefreshHandler: function (h) { resolve = function (t) { var f = h(t); return f ? f.current : t; }; }, scheduleRoot: function () {} });",
+        "exports.render = function (App) {",
+        "  globalThis.view = function () { return resolve(App)(); };",
+        "  hook.onCommitFiberRoot(id, { current: { alternate: { memoizedState: null }, memoizedState: { element: App } } });",
+        "};",
+      ].join("\n"));
+      rf("main.tsx", 'import { render } from "react-dom";\nimport App from "./App";\nglobalThis.mainRuns = (globalThis.mainRuns || 0) + 1;\nrender(App);');
+      const app = (text, hooks) => `import { useState, useRef } from "react";\nimport { Badge } from "./Badge";\nexport default function App() {\n  ${hooks}\n  return ${JSON.stringify(text)} + ":" + Badge();\n}`;
+      rf("App.tsx", app("v1", "const [n] = useState(0);"));
+      rf("Badge.tsx", 'import { memo } from "react";\nexport const Badge = () => "b1";\nexport const Fancy = memo(function Fancy() { return "f"; });');
+      const rfPages = createHtmlPages({ build: Bun.build, fs: fsMod, path: pathMod, cwd: dir, bunfig: { dir, plugins: [], define: {} }, loadPlugin: () => null, warn: () => {} });
+      const rfPage = new HTMLBundle(pathMod.join(dir, "rf/index.html"));
+      const rfHtml = await (await rfPages.serve(rfPage, { development: true, hmr: true })).text();
+      const rfUrl = /src="([^"]+)"/.exec(rfHtml)[1];
+      const rfSrc = (await rfPages.asset(rfUrl).text()).replace("import.meta.url", JSON.stringify("http://ide.test" + rfUrl)).replace(/\nexport [^\n]*/g, "\n");
+      ok(/__vv_hmr\.installRefresh\(/.test(rfSrc) && /\$RefreshReg\$\(/.test(rfSrc), "a dev page that uses react-dom carries the refresh runtime, and its components are registered");
+      const st = { socks: [], reloads: 0, errors: [] };
+      const c = vm.createContext({
+        WebSocket: class { constructor() { st.socks.push(this); } },
+        location: { protocol: "http:", host: "ide.test", pathname: "/", reload: () => st.reloads++ },
+        document: { querySelectorAll: () => [] },
+        console: { info() {}, log() {}, warn() {}, error: (...a) => st.errors.push(a.map(String).join(" ")) },
+      });
+      vm.runInContext("globalThis.globalThis = globalThis", c);
+      c.__vvBunHmrImport = async (u) => { vm.runInContext(await rfPages.asset(new URL(u).pathname).text(), c); };
+      let rfErr = null;
+      try { vm.runInContext(rfSrc, c); } catch (e) { rfErr = e; }
+      ok(!rfErr && c.view() === "v1:b1" && c.mainRuns === 1, `the page renders through the stand-in react-dom (${rfErr || c.view()})`);
+      const rfSock = Object.assign(new EventEmitter(), { got: [], write(b) { b = Buffer.from(b); this.got.push(b.subarray(b[1] === 126 ? 4 : b[1] === 127 ? 10 : 2).toString()); } });
+      rfPages.addClient(rfSock);
+      await new Promise((r) => setTimeout(r, 30));
+      const rfEdit = async (file, text) => {
+        rfSock.got.length = 0;
+        c.refreshes.length = 0;
+        rf(file, text);
+        for (let i = 0; i < 200 && rfSock.got.length === 0; i++) await new Promise((r) => setTimeout(r, 10));
+        for (const m of rfSock.got) st.socks[0].onmessage({ data: m });
+        for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 10));
+      };
+      await rfEdit("App.tsx", app("v2", "const [n] = useState(0);"));
+      let u = c.refreshes[0];
+      const famOf = (name) => u && [...u.updatedFamilies, ...u.staleFamilies].some((f) => f.current && f.current.name === name);
+      ok(st.reloads === 0 && c.mainRuns === 1 && c.view() === "v2:b1", `editing a component with no accept() swaps it in place: no reload, the entry does not re-run (${c.view()}, reloads ${st.reloads})`);
+      ok(u && u.updatedFamilies.size === 1 && u.staleFamilies.size === 0 && famOf("App"), "…and React is told the component's family was UPDATED, which is what keeps its state");
+      await rfEdit("App.tsx", app("v3", "const [n] = useState(0);\n  const r = useRef(1);"));
+      u = c.refreshes[0];
+      ok(st.reloads === 0 && c.view() === "v3:b1" && u && u.staleFamilies.size === 1 && u.updatedFamilies.size === 0, "adding a hook makes the family STALE, so React remounts it instead of handing old state to a new hook order");
+      await rfEdit("Badge.tsx", 'import { memo } from "react";\nexport const Badge = () => "b2";\nexport const Fancy = memo(function Fancy() { return "f2"; });');
+      ok(st.reloads === 0 && c.view() === "v3:b2", `a module of named components, one of them memo(), is a boundary too (${c.view()})`);
+      await rfEdit("Badge.tsx", 'export const Badge = () => "b3";\nexport const LIMIT = 3;');
+      ok(st.reloads === 1, `a module that also exports a non-component reloads the page, since its importers would keep the old value (reloads ${st.reloads})`);
+      await rfEdit("main.tsx", 'import { render } from "react-dom";\nimport App from "./App";\nglobalThis.mainRuns = (globalThis.mainRuns || 0) + 1;\nrender(App);\n');
+      ok(st.reloads === 2, `an edit to the entry, which exports nothing, reloads (reloads ${st.reloads})`);
+      ok(!st.errors.length, `no errors in the page's console (${st.errors.join(" | ")})`);
+      rfPages.close();
+    }
+
+    // The transform on its own: what it registers and signs, and that it adds no line.
+    {
+      const { Parser } = await import("../packages/runtime/vendor/acorn.mjs");
+      const src = [
+        'import { useState, memo, forwardRef } from "react";',
+        "export function Counter({ start }) {",
+        "  const [n, setN] = useState(start);",
+        "  return n;",
+        "}",
+        "export const Label = memo(function Label(p) { const x = useThing(); return x; });",
+        "const Ref = React.forwardRef((p, r) => useState(1)[0]);",
+        "const Arrow = () => useThing();",
+        "function useThing() { return useState(1)[0]; }",
+        "function helper() { return useState(2); }",
+        "class Old extends React.Component {}",
+        "export default () => { const [a] = useState(0); return a; };",
+      ].join("\n");
+      const out = refreshTransform(src, { Parser, jsx: true });
+      const firstLines = out.split("\n").slice(0, src.split("\n").length);
+      ok(firstLines.every((l, i) => i === 0 || l.includes(src.split("\n")[i].trim().slice(0, 8))), "the transform keeps every source line on its own line number");
+      let parsed = true;
+      try { Parser.parse(out, { ecmaVersion: "latest", sourceType: "module" }); } catch { parsed = false; }
+      ok(parsed, "…and its output parses");
+      const regs = [...out.matchAll(/\$RefreshReg\$\((\w+), "(\w+)"\)/g)].map((m) => m[2]).sort().join();
+      ok(regs === "Arrow,Counter,Label,Old,Ref" && /\$RefreshReg\$\(__vv_s\d+\(\(\) => \{/.test(out) && /, "default"\)/.test(out), `components are registered by name, the anonymous default as "default" (${regs})`);
+      ok(!/\$RefreshReg\$\(helper|\$RefreshReg\$\(useThing/.test(out), "…and neither a hook nor a lower-case function is");
+      ok(/"useState\{\[n, setN\]\}\(start\)"/.test(out) && /"useThing\{x\}", false, function \(\) \{ return \[useThing\]; \}/.test(out), "a signature names each hook call, the useState initialiser, and the custom hooks it depends on");
+      ok(/forwardRef\(__vv_s\d+\(\(p, r\) => \(__vv_s\d+\(\), useState\(1\)\[0\]\), "useState\{\}\(1\)"\)\)/.test(out), "…a concise arrow body gets its signature call without becoming a block");
+      ok(refreshTransform("export const API = 1;\nexport function helper() {}", { Parser }) === null, "a module with no component and no hook is left as it was");
+      ok(!/"default"/.test(refreshTransform(src, { Parser, jsx: false })), "an anonymous default export is only taken for a component in a .jsx/.tsx file");
     }
 
     // The scanner's edges, which decide what Bun bundles and what it leaves alone.
@@ -5588,12 +5769,15 @@ console.log("== Bun.Transpiler.scan / scanImports (pinned to real Bun 1.3.6) =="
   ok(JSON.stringify(bunScan('require.resolve("x");', "ts").imports) === '[{"kind":"require-resolve","path":"x"}]', "scan() reports require.resolve()");
   ok(bunScanImports('require.resolve("x");', "ts").length === 0, "…while scanImports() does NOT — the exact inverse");
 
-  // 2) Real Bun's automatic JSX runtime injects `react/jsx-runtime` + `react`
-  //    require-calls into scanImports() for a file that uses JSX. Ours emits
-  //    classic React.createElement, which introduces no specifier at all, so
-  //    they are absent. Reporting them would name a module Vivari never loads.
+  // 2) A file that uses JSX gets real Bun's two injected require-calls, after its
+  //    own imports and whatever the runtime or pragma says (measured, 1.3.14).
   const jsx = bunScanImports('import React from "react";\nexport const A = () => <div/>;', "tsx");
-  ok(JSON.stringify(pair(jsx)) === '[["import-statement","react"]]', "a JSX file reports only its own import, not Bun's injected jsx-runtime pair");
+  ok(JSON.stringify(pair(jsx)) === '[["import-statement","react"],["require-call","react/jsx-dev-runtime"],["require-call","react"]]', "a JSX file ends with Bun's jsx-dev-runtime + react require-calls");
+  ok(JSON.stringify(pair(bunScanImports("const f = <></>;", "tsx"))) === '[["require-call","react/jsx-dev-runtime"],["require-call","react"]]', "…a fragment alone counts as JSX");
+  ok(JSON.stringify(pair(bunScanImports('/** @jsxImportSource preact */\nconst f = <a/>;', "tsx"))) === '[["require-call","react/jsx-dev-runtime"],["require-call","react"]]', "…and the pair names react even under a preact pragma");
+  ok(JSON.stringify(pair(bunScanImports("const f = <a/>;", "tsx", { define: { "process.env.NODE_ENV": '"production"' } }))) === '[["require-call","react/jsx-runtime"],["require-call","react"]]', "…jsx-runtime under a production define");
+  ok(bunScanImports('import a from "b"; const x = 1 < 2;', "tsx").length === 1, "a file with no JSX gets no injected pair");
+  ok(JSON.stringify(bunScan("const f = <a/>;", "tsx").imports) === "[]", "scan() reports neither");
 
   // Source order is preserved and duplicates are NOT collapsed, both of which a
   // dependency crawler depends on.
