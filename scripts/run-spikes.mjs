@@ -253,6 +253,12 @@ const SPIKES = [
   { name: "debugger", file: "spike-debugger.mjs", net: false, timeout: 60000 },
   // pnpm/cmd-shim bin unwrap: the parser, then the shim's NODE_PATH in a real guest.
   { name: "cmd-shim", file: "spike-cmd-shim.mjs", net: false, needsWasm: true, timeout: 60000 },
+  // The debugger's SSR eval seam: the REAL vite ModuleRunner + ssrTransform eval
+  // path (installed vite, fake fetchModule transport) against createDebugger —
+  // source-line breakpoints through the AsyncFunction constructor seam, HMR
+  // rebind, and the padding-offset round-trip. Pure JS + node_modules, no
+  // kernel/wasm.
+  { name: "debugger-ssr-seam", file: "spike-debugger-ssr-seam.mjs", net: false, timeout: 60000 },
   // Import/export/share codecs (P2): zip writer verified with Node's zlib, and
   // the shareable-URL codec round-tripped. Pure web primitives, no kernel/wasm.
   { name: "zip-share", file: "spike-zip-share.mjs", net: false, timeout: 60000 },
@@ -608,6 +614,15 @@ const SPIKES = [
   // Bun.serve's dev bundler. The template stays experimental until this passes. No
   // `vendor`: Hamur is not in the lock COVERAGE.
   { name: "hamur", file: "spike-hamur.mjs", net: true, needsWasm: true, vendor: VENDORS.locks, timeout: 600000 },
+  // The breakpoint debugger's SSR eval seam, IN-VM: boots a kernel, installs real
+  // vite, runs an SSR backend under VV_DEBUG, and drives the real CDP flow over the
+  // debug SAB — breakpoint on an SSR module's ORIGINAL .ts line -> Debugger.paused at
+  // that source line through the real ModuleRunner -> evaluateOnCallFrame -> stepOver
+  // -> resume -> response completes; plus the node_modules exclusion and a
+  // no-VV_DEBUG control boot. The offline seam spike (debugger-ssr-seam) proves the
+  // same seam on the host with a fake transport; this one is the in-VM acceptance.
+  // needsWasm: it boots a kernel.
+  { name: "debugger-ssr", file: "spike-debugger-ssr.mjs", net: true, needsWasm: true, timeout: 900000 },
   // Python: the WSGI/ASGI bridge + the seven Python templates, driven against real
   // Pyodide. Kernel-free by necessity (bootPyodide can't be reached from Node —
   // see the header of the spike), so it proves Python semantics and protocol
