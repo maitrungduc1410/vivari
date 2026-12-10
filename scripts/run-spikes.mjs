@@ -24,6 +24,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { matchesFilter } from "./lib/spike-filter.mjs";
+import { NODE_TAG } from "./vendor-node-lib.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const VENDOR_DIR = "/tmp/vv-vendor";
@@ -832,6 +833,17 @@ function runSpike(s) {
 }
 
 console.log(`Spike runner: tier=${tier}, ${selected.length} spike(s): ${selected.map((s) => s.name).join(", ")}`);
+// The differential spikes run the same script on this host and in the VM and compare
+// the transcripts, so on this machine the HOST is the oracle. On any Node but the line
+// the runtime reports (NODE_TAG) that oracle is a different implementation, and a
+// difference it produces is not a regression: say so once, up front, instead of letting
+// a contributor attribute a red spike to their change. spike-util-parseenv skips its
+// host half in that case; the rest of each spike still runs.
+if (process.version !== NODE_TAG) {
+  console.log(
+    `note: host Node ${process.version} is not the runtime line (${NODE_TAG}). The differential spikes use the host as their oracle, so host-caused differences here are expected — not a regression.`,
+  );
+}
 
 const needNet = selected.some((s) => s.net);
 if (needNet && !(await ensureVendoredNpm())) {

@@ -712,6 +712,8 @@ Without the crates it skips the `needsWasm` spikes, which is what keeps the job 
 
 `.nvmrc` deliberately still says `22`. Pinning it to the floor would hand every nvm user the slower in-process stripper on purpose. The blind spot was never `.nvmrc`; it was that nothing ran at the bottom of the supported range.
 
+**The host is the oracle only on its own line.** Most differential spikes run the same script on the host and in the VM and require identical transcripts, so `NODE_TAG` is not merely the vendored version — it is the only host line those comparisons are valid on. Node 24 has `util.parseEnv` too, but predates Node 26's null-prototype result and its `__proto__`-as-own-key rule, so `spike-util-parseenv` went red on a contributor's machine (`v24.24.0`) with every VM assertion green, which reads exactly like a regression in the binding. `run-spikes.mjs` now prints the mismatch once at startup, and that spike skips its host half with a note while the pinned table still asserts Node-26 behaviour. `.nvmrc` stays at `22` on purpose (above): the supported host range and the oracle line are two different things.
+
 ### The type stripper must not touch an `import`/`export` CLAUSE
 
 `typescript-transform.js` is a token rewriter, not a parser, and its rules are written for *expressions*. A module clause looks like one and is not, so three rules reached into a place they had no business being. All three shipped, and all three were found at once by work that needed the stripper's output to parse:
