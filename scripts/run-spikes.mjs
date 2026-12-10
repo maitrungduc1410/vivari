@@ -159,6 +159,11 @@ const SPIKES = [
   // Web Lock, replaced through a staged copy, and read under the same lock at boot.
   // Same in-memory OPFS as above (scripts/lib/fake-opfs.mjs), no kernel, no Wasm.
   { name: "opfs-multitab", file: "spike-opfs-multitab.mjs", net: false, timeout: 60000 },
+  // The boot restore is SCOPED: a project's persisted subtree stays on OPFS until a
+  // "vv-restore-roots" request asks for it, and cache bodies until a syscall reads them.
+  // The deferred entries stay in the shared index, hydrate is idempotent, and a delete is
+  // not undone by re-reading the index. Shipped createOpfsPersistence, no kernel, no Wasm.
+  { name: "opfs-scoped-restore", file: "spike-opfs-scoped-restore.mjs", net: false, timeout: 60000 },
   // The dep cache's index (vv-depcache/__index__) is shared by every tab too: each
   // change re-reads it and writes it back under a Web Lock, so two tabs installing
   // at once keep each other's snapshots. Shipped createDepCache, no kernel, no Wasm.

@@ -451,7 +451,8 @@ export function createKernelFs(fsWorker) {
     setHostWatchHandler(fn) {
       onHostWatch = fn;
     },
-    // Fork-only: hydrate the subtrees BootOptions.deferRestoreRoots held back at boot.
+    // Replay the subtrees BootOptions.deferRestoreRoots held back at boot (see
+    // opfs-persistence.js hydrate): the request resolves once those files are readable.
     restoreRoots,
     // Called by the Kernel constructor to receive fetched-body read completions.
     setBodyConsumedHandler(fn) {
