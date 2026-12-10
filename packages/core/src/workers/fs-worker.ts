@@ -315,7 +315,16 @@ self.onmessage = (event) => {
   // known BEFORE the restore below runs, so it is queued in its own channel instead
   // of waiting in `queue` for the VFS to exist.
   if (d && d.type === "fs-defer-roots") {
-    deferRestoreRoots = Array.isArray(d.roots) ? d.roots.map(String) : [];
+    // Normalised once, here: the predicate below is a prefix match, so "/a/" and "/a"
+    // must mean the same project — with the slash kept, "/a/" would match nothing and
+    // silently defer nothing. A root that is not a project directory simply matches
+    // nothing either, which restores it at boot: the safe direction.
+    deferRestoreRoots = Array.isArray(d.roots)
+      ? d.roots
+          .map((r) => String(r))
+          .map((r) => (r.length > 1 ? r.replace(/\/+$/, "") : r))
+          .filter(Boolean)
+      : [];
     deferCacheFiles = d.cacheFiles === true;
     return;
   }

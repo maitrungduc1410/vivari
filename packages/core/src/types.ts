@@ -125,7 +125,8 @@ export interface BootOptions {
    * resolves with the number of entries replayed once they are readable. Use it when the origin holds many projects: a tab
    * then pays RAM and boot time only for the projects it opens, instead of every
    * project it *could* open. Paths outside the list restore exactly as before, and a
-   * deferred path that is later written is mirrored like any other.
+   * deferred path that is later written is mirrored like any other. A root is an
+   * absolute VFS path and names a project directory; a trailing slash is ignored.
    */
   deferRestoreRoots?: readonly string[];
   /**
