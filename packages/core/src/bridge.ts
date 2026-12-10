@@ -326,6 +326,24 @@ export class KernelBridge {
     return reply.ok ? reply.diag : { error: reply.error };
   }
 
+  /**
+   * Replay the OPFS subtrees `BootOptions.deferRestoreRoots` left in the mirror at boot
+   * into this tab's VFS, and resolve with the number of entries materialized.
+   *
+   * Call it when the app actually opens a project: until it lands, those files are NOT in
+   * the VFS, and the promise resolves only once they are readable. Idempotent — a root
+   * that is already materialized, was never deferred, or is not in the mirror's index
+   * replays nothing and resolves with 0, so a stale project list cannot resurrect
+   * anything. A root that was never deferred is a no-op too: its files are already there.
+   */
+  async restoreRoots(roots: readonly string[]): Promise<number> {
+    const m = await this.request("vv-restore-roots", { roots: [...roots] });
+    if (m.ok === false) {
+      throw new VivariError("ERR_UNKNOWN", (m.error as string) || "restoreRoots failed");
+    }
+    return typeof m.count === "number" ? m.count : 0;
+  }
+
   /** How previews are served (same-origin / shared / wildcard). */
   get mode(): PreviewMode {
     return this.previewMode;
