@@ -1703,6 +1703,27 @@ async function servePreview(event, port, route, explicitKeepPrefix, served = {})
   const headers = {};
   for (const [k, v] of event.request.headers) headers[k] = v;
 
+  // A guest server that checks `Origin` refused every POST from its own page, as
+  // @nuxthub/functions does ("Cross-site requests to server functions are forbidden"):
+  // the browser adds `Origin` to a fetch after this worker, so the guest got none, and
+  // a navigation's carries this worker's origin, which is not the guest's
+  // (127.0.0.1:<port>). Add it where the browser would on a same-origin request, which
+  // is every request that reaches the guest: on any method but GET and HEAD, from the
+  // navigation's referrer or else the page this worker controls. Then this worker's own
+  // origin, the preview's own pages, becomes the one the guest server sees itself at;
+  // another site's (a cross-site form post) stays as it is.
+  if (!headers.origin && method !== "GET" && method !== "HEAD") {
+    headers.origin = self.location.origin;
+    if (event.request.mode === "navigate") {
+      try {
+        headers.origin = new URL(event.request.referrer).origin;
+      } catch {
+        headers.origin = "null";
+      }
+    }
+  }
+  if (headers.origin === self.location.origin) headers.origin = "http://" + (headers.host || "127.0.0.1:" + port);
+
   // Tell path-prefix-aware guest frameworks (FastAPI `root_path`, Flask
   // `SCRIPT_NAME`, …) that they're mounted behind /preview/<port> so they emit
   // correct absolute URLs — e.g. Swagger UI's openapi.json link and "Try it out"

@@ -4017,3 +4017,17 @@ Gate: `scripts/spike-node-fd-builtin.mjs` (offline), each against real Node; 6 o
 - `--async-context-frame` is now on, as in Node 26. Node 26's `Test#runInAsyncScope` installs an `AsyncContextFrame` naming the test as `testStorage`'s value, and that is how an `it()` inside a `describe()` finds its parent; with the frame inactive every `it()` became a root test. Our `AsyncLocalStorage` keeps its value itself, so `internalBinding('async_context_frame')` bridges a frame onto it: reading the frame snapshots each store a frame has named, and installing one `enterWith()`s them. `end-of-stream` also reads the frame and now binds its callback while one is current.
 
 Not supported: `node --test` and `run()` (they spawn a child per file with `--test-reporter-destination`), coverage (needs the inspector; it warns, as Node does without one), `mock.module()` (needs the ESM loader's hooks), and watch mode. Our `assert` is hand-written, so a failing assertion's message can differ from Node's. Gate: `scripts/spike-node-test.mjs` (offline), three test files run on the host and in the VM with identical transcripts and exit codes required.
+
+### A preview's POST carries the guest's own `Origin`
+
+The browser adds `Origin` to a fetch after the Service Worker, so the guest server got none, and a
+form navigation's carried the preview's page origin rather than the guest's (`127.0.0.1:<port>`,
+the Host the bridge sends). A server that checks it, as CSRF guards do, refused every POST from its
+own page: `@nuxthub/functions` answered "Cross-site requests to server functions are forbidden". The
+Service Worker now adds `Origin` where a browser would on a same-origin request (any method but GET
+and HEAD), from a navigation's referrer or else the worker's origin, and rewrites the worker's own
+origin to the guest's. A form posted from another site keeps that site's origin and is still refused.
+
+Gate: checked in Chromium on play.nuxt.com's build (a JS form post, an action, a native same-origin
+form post, and a cross-site form post from another origin, which stays a 403). No headless check:
+the Service Worker runs only in a browser.
