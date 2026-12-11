@@ -4027,3 +4027,33 @@ The breakpoint debugger instrumented guest code in the require loader, but Vite'
 **Evidence.** `scripts/spike-debugger-ssr-seam.mjs` (offline, 66 assertions in either mode) drives the REAL vite ModuleRunner + ssrTransform with a fake fetchModule transport against `createDebugger`; it is dual-mode because the CI toolchain gates run without node_modules (bare-tree fallback with an independent VLQ encoder oracle). `scripts/spike-debugger-ssr.mjs` (net, boots a kernel) is the in-VM acceptance, on vite 8.3.8 resolved in-VM: a breakpoint on the ORIGINAL `src/api.ts` line 5 pauses at `lineNumber` 4 (0-based) through the real ModuleRunner, `evaluateOnCallFrame('local') === 42`, stepOver onto the next source line reads `'total' === 43`, and resume completes the request — HTTP 200 `{"answer":43}`. node_modules stays excluded (no `scriptParsed`, breakpoint `locations: []`), and a control boot WITHOUT `VV_DEBUG` serves normally with zero debug targets. The headless harness had never forwarded the debug SAB — `lib/spike-harness.mjs` + `process-worker.mjs` now carry `debugSab`/`debugLang` in init/bootProcess and handle `dbg-cmd` → `dispatchDebugCommand`, mirroring the browser twin (additive; null for non-debug processes).
 
 **Limitations (deliberate).** Lines remap, NAMES do not — `evaluateOnCallFrame`/Variables see transformed identifiers (`__vite_ssr_import_0__…`); remapping through `map.names` is future polish. Indirect eval (`vm.runInThisContext`, the loader's `compileWrapper`) is unreachable by any constructor seam — out of scope; the loader path is instrumented at its source. Without an inline map (or without `sourcesContent`) the body registers honestly as its own script, never guessed lines. Chosen over the alternatives: no public SDK surface change — the debug hook is internal runtime glue.
+### A preview's POST carries the guest's own `Origin`
+
+The browser adds `Origin` to a fetch after the Service Worker, so the guest server got none, and a
+form navigation's carried the preview's page origin rather than the guest's (`127.0.0.1:<port>`,
+the Host the bridge sends). A server that checks it, as CSRF guards do, refused every POST from its
+own page: `@nuxthub/functions` answered "Cross-site requests to server functions are forbidden". The
+Service Worker now adds `Origin` where a browser would on a same-origin request (any method but GET
+and HEAD), from a navigation's referrer or else the worker's origin, and rewrites the worker's own
+origin to the guest's. A form posted from another site keeps that site's origin and is still refused.
+
+Gate: checked in Chromium on play.nuxt.com's build (a JS form post, an action, a native same-origin
+form post, and a cross-site form post from another origin, which stays a 403). No headless check:
+the Service Worker runs only in a browser.
+### A module namespace has no `__esModule`
+
+Transpiled ESM marks its exports object `__esModule`, for the CommonJS side, and `import * as ns`
+and `import()` handed that same object out as the namespace, flag and all. Node's namespace has no
+such key and its `Symbol.toStringTag` is "Module". vite-node, which runs Nuxt 4's server code in
+dev, reads `__esModule` on a namespace's `default` and, finding it, uses that object as the module.
+zod 4's entry is `import * as z …; export { z, z as default }`, so its default IS a namespace, and
+`import { z } from 'zod'` came out undefined: "Cannot read properties of undefined (reading
+'object')" on every page that used zod on the server. Each transpiled module now registers its
+exports with the runtime (`__ocMarkEsm`), and the three namespace paths (`__oc_ns`, the CJS
+`import()` rewrite, `__ocImport`) hand out a live Proxy view of it that hides the flag and answers
+`Symbol.toStringTag`. `require()` still returns the exports object with the flag, as Node's
+`require(esm)` does. The registry is also the marker the `__oc_ns` note above says is missing to
+tell our ESM from `tsc`'s CJS; this change does not use it for that.
+
+Gate: three checks in `verify-node.mjs`'s ESM block, with expectations taken from real Node; the
+two namespace checks fail without the fix.

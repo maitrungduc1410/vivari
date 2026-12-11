@@ -2095,6 +2095,30 @@ export function createRuntime({
     /* fs unavailable this early - tools will still install their own */
   }
 
+  // Our transpiled ESM marks its exports object `__esModule`, for CJS that require()s it
+  // (Node's require(esm) result carries the flag too). A namespace, from `import * as ns`
+  // or `import()`, must not: Node's has no `__esModule`, and its Symbol.toStringTag is
+  // "Module". vite-node's interop reads `__esModule` on a namespace's `default` and then
+  // uses that object in place of the module, so with zod 4 (whose default export is its
+  // `z` namespace) `import { z } from 'zod'` was undefined under Nuxt's SSR. Each ESM
+  // module registers its exports here, and its namespace is a live view that hides the
+  // flag. A locked flag or a non-extensible exports object can't be hidden by a Proxy
+  // (its invariants), so those keep the exports object itself, as before.
+  const esmNamespaces = new WeakMap();
+  const esmNamespaceHandler = {
+    get: (t, k) => (k === Symbol.toStringTag ? "Module" : k === "__esModule" ? undefined : t[k]),
+    has: (t, k) => k === Symbol.toStringTag || (k !== "__esModule" && k in t),
+    ownKeys: (t) => Reflect.ownKeys(t).filter((k) => k !== "__esModule"),
+    getOwnPropertyDescriptor: (t, k) => (k === "__esModule" ? undefined : Reflect.getOwnPropertyDescriptor(t, k)),
+  };
+  globalThis.__ocMarkEsm = (exports) => {
+    const flag = Object.getOwnPropertyDescriptor(exports, "__esModule");
+    if (flag && flag.configurable && Object.isExtensible(exports)) {
+      esmNamespaces.set(exports, new Proxy(exports, esmNamespaceHandler));
+    }
+  };
+  globalThis.__ocEsmNamespace = (m) => (m && typeof m === "object" ? esmNamespaces.get(m) : undefined);
+
   globalThis.__ocImport = (spec) =>
     Promise.resolve().then(() => {
       const s = String(spec);
@@ -2111,6 +2135,8 @@ export function createRuntime({
         if (e && e.code === "MODULE_NOT_FOUND") m = vvRootRequire(s);
         else throw e;
       }
+      const view = globalThis.__ocEsmNamespace(m);
+      if (view) return view;
       if (m && m.__esModule) return m;
       const ns = Object.create(null);
       // Mirror Node's CJS→ESM interop: named exports are the module.exports' own
