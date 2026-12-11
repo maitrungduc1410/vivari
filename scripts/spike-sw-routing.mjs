@@ -51,6 +51,10 @@
 //  14. A frame a preview page navigates to a root path (Nuxt DevTools' panel) is
 //      redirected under that preview instead of loading the embedding page, with a
 //      307 so a form POST keeps its method and body.
+//  15. A non-GET reaches the guest with the Origin the browser would have sent to
+//      it: the guest's own (http://127.0.0.1:<port>) for the preview's own pages,
+//      whatever a cross-site page sent, "null" for a navigation with no referrer.
+//      This drives the real servePreview with only the kernel sink stubbed.
 //
 //   run:  node scripts/spike-sw-routing.mjs
 
@@ -452,6 +456,56 @@ console.log("\n14. a frame a preview navigates to a root path stays in that prev
     const event = dispatch(ctx, { url: `${ORIGIN}/somewhere`, mode: "navigate", referrer });
     ok(event.responded === undefined, `a navigation from ${label} is still left to the browser`);
   }
+}
+
+console.log("\n15. a preview's POST carries the guest's own Origin");
+{
+  // The headers servePreview hands the kernel for one request. Only the kernel is
+  // stubbed: it answers 200 through the MessageChannel port the SW sends with the
+  // request, so everything up to that point is the shipped code.
+  async function originSeen({ method = "POST", mode = "cors", referrer = "", headers = {} }) {
+    const ctx = loadSw();
+    let seen;
+    ctx.resolveKernelSink = async () => ({
+      cross: false,
+      clientId: null,
+      post(msg, transfer) {
+        seen = msg.req.headers;
+        transfer[0].postMessage({ status: 200, headers: {}, body: "ok" });
+      },
+    });
+    const event = {
+      request: {
+        url: `${ORIGIN}/preview/3000/api`,
+        method,
+        mode,
+        referrer,
+        headers: new Headers(headers),
+        arrayBuffer: async () => new ArrayBuffer(0),
+      },
+      clientId: "",
+      resultingClientId: "",
+    };
+    const res = await ctx.servePreview(event, 3000, "/api", false);
+    return { origin: seen?.origin, status: res.status };
+  }
+  const guest = "http://127.0.0.1:3000";
+  let r = await originSeen({ headers: { host: "127.0.0.1:3000" } });
+  ok(r.origin === guest, `a fetch POST with no Origin gets the guest's (${r.origin})`);
+  r = await originSeen({});
+  ok(r.origin === guest, `with no Host either, it falls back to 127.0.0.1:<port> (${r.origin})`);
+  r = await originSeen({ headers: { origin: ORIGIN } });
+  ok(r.origin === guest, `the studio's own origin is rewritten to the guest's (${r.origin})`);
+  r = await originSeen({ mode: "navigate", referrer: `${ORIGIN}/preview/3000/form` });
+  ok(r.origin === guest, `a form POST from the preview's page gets the guest's (${r.origin})`);
+  r = await originSeen({ mode: "navigate", referrer: "https://evil.example/x" });
+  ok(r.origin === "https://evil.example", `a cross-site form POST keeps its own (${r.origin})`);
+  r = await originSeen({ headers: { origin: "https://evil.example" } });
+  ok(r.origin === "https://evil.example", `an explicit cross-site Origin is left alone (${r.origin})`);
+  r = await originSeen({ mode: "navigate", referrer: "" });
+  ok(r.origin === "null", `a navigation with no referrer sends "null", as a browser does (${r.origin})`);
+  r = await originSeen({ method: "GET" });
+  ok(r.origin === undefined, `a GET gets no invented Origin (${r.origin})`);
 }
 
 console.log(

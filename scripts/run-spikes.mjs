@@ -867,7 +867,7 @@ console.log(`Spike runner: tier=${tier}, ${selected.length} spike(s): ${selected
 // host half in that case; the rest of each spike still runs.
 if (process.version !== NODE_TAG) {
   console.log(
-    `note: host Node ${process.version} is not the runtime line (${NODE_TAG}). The differential spikes use the host as their oracle, so host-caused differences here are expected — not a regression.`,
+    `note: host Node ${process.version} is not the runtime line (${NODE_TAG}). The differential spikes use the host as their oracle, so host-caused differences here are expected, not a regression.`,
   );
 }
 

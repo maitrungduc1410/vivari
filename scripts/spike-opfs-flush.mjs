@@ -38,6 +38,7 @@ async function setup() {
   }
   vfs.writeFile(projectFile, bytes("hello world"));
   persistence.onWrite(projectFile);
+  persistence.__vfsForSpike = vfs;
   return persistence;
 }
 const reopen = async () => {
@@ -70,6 +71,38 @@ try {
     let all = true;
     for (let i = 0; i < CACHE_FILES; i++) if (!after.entries.has(lowPrefix + "entry-" + i)) all = false;
     ok(all, "every cache file survives a reload");
+  }
+
+  console.log("== overlapping flushes ==");
+  {
+    // An embedder's includeCache flush, then page-hide's urgent flush before the first
+    // settles. Each keeps its own promise: the page-hide flush must not switch the
+    // caches off under a flush that was asked to wait for them.
+    const persistence = await setup();
+    const full = persistence.flush({ includeCache: true });
+    const urgent = persistence.flush();
+    const [ru, rf] = await Promise.all([urgent, full]);
+    ok(ru && typeof ru.files === "number", "the urgent flush resolves");
+    ok(rf.cachePending === 0, `the includeCache flush leaves nothing queued (${rf.cachePending})`);
+    const after = await reopen();
+    let all = true;
+    for (let i = 0; i < CACHE_FILES; i++) if (!after.entries.has(lowPrefix + "entry-" + i)) all = false;
+    ok(all, "every cache file survives a reload");
+  }
+  {
+    // A write that arrives while an includeCache flush is draining is still covered: the
+    // flush loops until the queues it promised are empty, not for one pass.
+    const persistence = await setup();
+    const vfs = persistence.__vfsForSpike;
+    const full = persistence.flush({ includeCache: true });
+    await new Promise((r) => setTimeout(r, 0));
+    const late = lowPrefix + "late";
+    if (vfs) {
+      vfs.writeFile(late, bytes("late"));
+      persistence.onWrite(late);
+    }
+    const rf = await full;
+    ok(rf.cachePending === 0, `a cache write made mid-flush is drained too (${rf.cachePending})`);
   }
 
   console.log("== an idle mirror ==");

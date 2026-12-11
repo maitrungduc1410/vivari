@@ -4030,7 +4030,8 @@ Not supported: `node --test` and `run()` (they spawn a child per file with `--te
 - `init()` replayed a crashed journal unconditionally, so a tab that crashed before a flush could roll a NEWER direct-path write back on the next boot. Replay is now stale-guarded against the mirror's own index and the body `lastModified` (see ARCHITECTURE §5), a boot that does not use the lane calls `discardJournalIfUnlocked()`, and a lane that does not answer within 5 s is terminated and treated as unavailable instead of stalling boot.
 
 The FS-worker/opfs-persistence side is what enforces the manifest barrier and the fallback; the lane core is exercised end to end against a fake OPFS in `spike-opfs-mirror-lane.mjs`.
-### SSR breakpoints bind on the original `.ts` line — the debugger's eval seam
+
+### SSR breakpoints bind on the original `.ts` line: the debugger's eval seam
 
 The breakpoint debugger instrumented guest code in the require loader, but Vite's SSR ModuleRunner evaluates modules with `new AsyncFunction(...)` — SSR/backend sources never passed the loader, so their breakpoints never bound. **The obvious premise was wrong:** there is no native `globalThis.AsyncFunction` to patch; Vite captures `async function(){}.constructor` (the intrinsic `%AsyncFunction.prototype%.constructor`) AT IMPORT TIME (`module-runner.js:23`), so a bare global assignment is inert. Option 1 patches the intrinsic prototype's constructor at debug attach — before the entry compiles, hence before vite loads — and Vite then captures the patched one. Chosen over a vite-specific `ESModulesEvaluator.prototype` wrap: generic, no vite-specific code in the runtime, catches any evaluator plus `vm.compileFunction` (the sync `OcFunction` hook in `index.js`, one `__vvDebugHook` global read per call). Two properties of the intrinsic made this non-obvious: the constructor is NON-WRITABLE (configurable), unlike `Function.prototype.constructor`, so it takes `Object.defineProperty`; and Vite appends its sourcemap INLINE (base64), pre-shifted by P+1 into AsyncFunction function-source coordinates, while probes report BODY lines (the `'use strict'` line included) — so bodyLine L maps at L+P (P = wrapper padding, measured via native `toString` the way Vite does; P=2 on V8), pinned empirically three ways in the offline spike. Weaving is line-preserving, so the inline map survives it.
 
@@ -4039,33 +4040,26 @@ The breakpoint debugger instrumented guest code in the require loader, but Vite'
 **Evidence.** `scripts/spike-debugger-ssr-seam.mjs` (offline, 66 assertions in either mode) drives the REAL vite ModuleRunner + ssrTransform with a fake fetchModule transport against `createDebugger`; it is dual-mode because the CI toolchain gates run without node_modules (bare-tree fallback with an independent VLQ encoder oracle). `scripts/spike-debugger-ssr.mjs` (net, boots a kernel) is the in-VM acceptance, on vite 8.3.8 resolved in-VM: a breakpoint on the ORIGINAL `src/api.ts` line 5 pauses at `lineNumber` 4 (0-based) through the real ModuleRunner, `evaluateOnCallFrame('local') === 42`, stepOver onto the next source line reads `'total' === 43`, and resume completes the request — HTTP 200 `{"answer":43}`. node_modules stays excluded (no `scriptParsed`, breakpoint `locations: []`), and a control boot WITHOUT `VV_DEBUG` serves normally with zero debug targets. The headless harness had never forwarded the debug SAB — `lib/spike-harness.mjs` + `process-worker.mjs` now carry `debugSab`/`debugLang` in init/bootProcess and handle `dbg-cmd` → `dispatchDebugCommand`, mirroring the browser twin (additive; null for non-debug processes).
 
 **Limitations (deliberate).** Lines remap, NAMES do not — `evaluateOnCallFrame`/Variables see transformed identifiers (`__vite_ssr_import_0__…`); remapping through `map.names` is future polish. Indirect eval (`vm.runInThisContext`, the loader's `compileWrapper`) is unreachable by any constructor seam — out of scope; the loader path is instrumented at its source. Without an inline map (or without `sourcesContent`) the body registers honestly as its own script, never guessed lines. Chosen over the alternatives: no public SDK surface change — the debug hook is internal runtime glue.
+
 ### A preview's POST carries the guest's own `Origin`
 
-The browser adds `Origin` to a fetch after the Service Worker, so the guest server got none, and a
-form navigation's carried the preview's page origin rather than the guest's (`127.0.0.1:<port>`,
-the Host the bridge sends). A server that checks it, as CSRF guards do, refused every POST from its
-own page: `@nuxthub/functions` answered "Cross-site requests to server functions are forbidden". The
-Service Worker now adds `Origin` where a browser would on a same-origin request (any method but GET
-and HEAD), from a navigation's referrer or else the worker's origin, and rewrites the worker's own
-origin to the guest's. A form posted from another site keeps that site's origin and is still refused.
+The browser adds `Origin` to a fetch after the Service Worker, so the guest server got none, and a form navigation's carried the preview's page origin rather than the guest's (`127.0.0.1:<port>`, the Host the bridge sends). A server that checks it, as CSRF guards do, refused every POST from its own page: `@nuxthub/functions` answered "Cross-site requests to server functions are forbidden". The Service Worker now adds `Origin` where a browser would on a same-origin request (any method but GET and HEAD), from a navigation's referrer or else the worker's origin, and rewrites the worker's own origin to the guest's. A form posted from another site keeps that site's origin and is still refused.
 
-Gate: checked in Chromium on play.nuxt.com's build (a JS form post, an action, a native same-origin
-form post, and a cross-site form post from another origin, which stays a 403). No headless check:
-the Service Worker runs only in a browser.
+Gate: checked in Chromium on play.nuxt.com's build (a JS form post, an action, a native same-origin form post, and a cross-site form post from another origin, which stays a 403). The header rule itself is now held headlessly too: case 15 of `spike-sw-routing.mjs` drives the real `servePreview` with only the kernel stubbed (a fetch POST, a form POST from the preview, a cross-site one, one with no referrer, and a GET), and goes red on the `sw.js` from before the change.
+
 ### A module namespace has no `__esModule`
 
-Transpiled ESM marks its exports object `__esModule`, for the CommonJS side, and `import * as ns`
-and `import()` handed that same object out as the namespace, flag and all. Node's namespace has no
-such key and its `Symbol.toStringTag` is "Module". vite-node, which runs Nuxt 4's server code in
-dev, reads `__esModule` on a namespace's `default` and, finding it, uses that object as the module.
-zod 4's entry is `import * as z …; export { z, z as default }`, so its default IS a namespace, and
-`import { z } from 'zod'` came out undefined: "Cannot read properties of undefined (reading
-'object')" on every page that used zod on the server. Each transpiled module now registers its
-exports with the runtime (`__ocMarkEsm`), and the three namespace paths (`__oc_ns`, the CJS
-`import()` rewrite, `__ocImport`) hand out a live Proxy view of it that hides the flag and answers
-`Symbol.toStringTag`. `require()` still returns the exports object with the flag, as Node's
-`require(esm)` does. The registry is also the marker the `__oc_ns` note above says is missing to
-tell our ESM from `tsc`'s CJS; this change does not use it for that.
+Transpiled ESM marks its exports object `__esModule`, for the CommonJS side, and `import * as ns` and `import()` handed that same object out as the namespace, flag and all. Node's namespace has no such key and its `Symbol.toStringTag` is "Module". vite-node, which runs Nuxt 4's server code in dev, reads `__esModule` on a namespace's `default` and, finding it, uses that object as the module. zod 4's entry is `import * as z …; export { z, z as default }`, so its default IS a namespace, and `import { z } from 'zod'` came out undefined: "Cannot read properties of undefined (reading 'object')" on every page that used zod on the server. Each transpiled module now registers its exports with the runtime (`__ocMarkEsm`), and the three namespace paths (`__oc_ns`, the CJS `import()` rewrite, `__ocImport`) hand out a live Proxy view of it that hides the flag and answers `Symbol.toStringTag`. `require()` still returns the exports object with the flag, as Node's `require(esm)` does. The registry is also the marker the `__oc_ns` note above says is missing to tell our ESM from `tsc`'s CJS; this change does not use it for that.
 
-Gate: three checks in `verify-node.mjs`'s ESM block, with expectations taken from real Node; the
-two namespace checks fail without the fix.
+Gate: three checks in `verify-node.mjs`'s ESM block, with expectations taken from real Node; the two namespace checks fail without the fix.
+
+### Follow-ups to the mirror lane, the SSR eval seam and the preview Origin
+
+Review of the merged changes found four things, each now gated and each gate checked red against the code it fixes.
+
+- **Overlapping `flush()` calls.** One `flushUrgent` flag decided for every caller, so a page-hide flush that landed while an `includeCache` flush was draining switched the caches off under it, and the `includeCache` call returned with 148 of 150 cache files still queued. On the code before the lane the same overlap never returned at all: its loop kept awaiting a drain that skipped the caches, on microtasks alone, so the page-hide flush that would have cleared the flag never got to run. The mirror now counts each kind of flush in flight and drains the caches while any caller asked for them; `flush()` with the lane off is the loop it always was.
+- **Directory deletes in journal replay.** The stale guard read the path's own `lastModified`, and `getFileHandle` cannot open a directory, so every directory delete passed it and a crashed lane's old `rm -rf` could wipe files another tab re-created under that directory after the crash. Replay now uses the newest mtime under the path.
+- **The guest `Function` constructor moved to `packages/runtime/guest-function.js`,** so `spike-debugger-ssr-seam.mjs` builds the constructor the runtime installs and checks it substitutes the woven body through `__vvDebugHook`, instead of grepping `index.js` for the hook line. `instrumentEvaluated` also stopped reclaiming a script id after a throw that came after registration, which handed the same id to the next script.
+- **The preview `Origin` rule has a headless gate** (case 15 of `spike-sw-routing.mjs`), where the entry above said none was possible: the real `servePreview` runs under `vm` with only the kernel sink stubbed.
+
+Still open on the lane, left as design choices rather than bugs: package-manager cache paths go through the lane like project paths (that is where its install speed-up comes from, and it is also why a page-hide flush can wait on cache bodies the lane already took), and the journal has no per-record checksum, so a torn tail is detected by framing alone.

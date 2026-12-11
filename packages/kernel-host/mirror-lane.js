@@ -123,6 +123,53 @@ export async function createMirrorLane({ rootDir = "vv-vfs", filesDir = "files",
     }
   }
 
+  // The newest mtime of any file at or under `path`, or null when there is none. A delete
+  // record usually names a DIRECTORY (rm -rf of a project folder), and getFileHandle cannot
+  // open one, so lastModifiedOf() answered null and the stale guard waved every directory
+  // delete through: a crashed lane's old "delete /p" then wiped files another tab had
+  // re-created under /p on the direct path since. A directory has no mtime of its own
+  // here, so its age is the age of the newest file inside it.
+  async function newestMtimeUnder(path) {
+    let dir;
+    let name;
+    try {
+      [dir, name] = await parentFor(path, false);
+    } catch {
+      return null;
+    }
+    try {
+      const file = await (await dir.getFileHandle(name, { create: false })).getFile();
+      return typeof file.lastModified === "number" ? file.lastModified : null;
+    } catch (error) {
+      if (!error || error.name !== "TypeMismatchError") return null; // absent: nothing to protect
+    }
+    let sub;
+    try {
+      sub = await dir.getDirectoryHandle(name, { create: false });
+    } catch {
+      return null;
+    }
+    return newestMtimeIn(sub);
+  }
+  async function newestMtimeIn(directory) {
+    if (!directory || typeof directory.entries !== "function") return null;
+    let newest = null;
+    for await (const [, entry] of directory.entries()) {
+      let t = null;
+      if (entry.kind === "directory") t = await newestMtimeIn(entry);
+      else {
+        try {
+          const file = await entry.getFile();
+          t = typeof file.lastModified === "number" ? file.lastModified : null;
+        } catch {
+          t = null;
+        }
+      }
+      if (t !== null && (newest === null || t > newest)) newest = t;
+    }
+    return newest;
+  }
+
   // Append one record. Returns the body bytes as owned by this lane (a view into the record
   // we just copied), so the pending log never retains or later observes the caller's buffer.
   function append(header, body) {
@@ -344,7 +391,11 @@ export async function createMirrorLane({ rootDir = "vv-vfs", filesDir = "files",
           log(`  [opfs] mirror lane: replay of ${header.p} failed: ${reasonOf(error)}`);
         }
       } else {
-        const mtime = await lastModifiedOf(header.p);
+        // A directory is as new as its newest file: skip the delete when anything under it
+        // was written after the record, rather than wiping a newer tab's work. The cost is
+        // that older siblings in that directory survive too, as orphan bodies the index
+        // does not name, which restore never reads.
+        const mtime = await newestMtimeUnder(header.p);
         if (mtime !== null && mtime > t) {
           skipped += 1;
           continue;

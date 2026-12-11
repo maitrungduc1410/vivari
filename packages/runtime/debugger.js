@@ -712,7 +712,7 @@ export function createDebugger({ send, waitForCommand, readFileSync = null } = {
   // ── public: evaluated-code seam (Vite SSR / vm.compileFunction) ─────────────
   // Code built through a Function/AsyncFunction constructor never passes the
   // require loader, so it used to be invisible to the debugger (SSR/backend
-  // breakpoints never bound). installEvalSeam() + index.js's OcFunction hook
+  // breakpoints never bound). installEvalSeam() + guest-function.js's Function hook
   // route such bodies here. Returns the woven body, or null to build natively.
   //
   // Known limitation: evaluateOnCallFrame / the Scope panel see TRANSFORMED
@@ -836,7 +836,12 @@ export function createDebugger({ send, waitForCommand, readFileSync = null } = {
       bindPending(rec);
       return r.code;
     } catch {
-      if (sid) scriptSeq--; // reclaim the id, exactly like instrument()
+      // Reclaim the id only while nothing else has taken one and nothing was
+      // registered under it. A throw after scripts.set (emitScriptParsed,
+      // rebindBreakpoints) leaves a live script holding this id, and a nested
+      // instrument call may have taken the next one: decrementing then would hand the
+      // same id to two scripts.
+      if (sid && sid === scriptSeq && !scripts.has(sid)) scriptSeq--;
       return null; // the caller builds the native function from the original body
     }
   }
@@ -875,7 +880,7 @@ export function createDebugger({ send, waitForCommand, readFileSync = null } = {
         }
       }
       // Reflect.construct + prototype identity — the same pattern as index.js's
-      // OcFunction (the rsbuild fix): new.target must survive subclassing, and
+      // guest-function.js (the rsbuild fix): new.target must survive subclassing, and
       // instances must keep the intrinsic AsyncFunction.prototype.
       return Reflect.construct(NativeAsyncFunction, args, new.target || OcAsyncFunction);
     };

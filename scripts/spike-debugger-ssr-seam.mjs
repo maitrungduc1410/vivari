@@ -33,6 +33,7 @@ import { createRequire } from "node:module";
 import { createDebugger } from "../packages/runtime/debugger.js";
 import { createLineMapper, decodeBase64Utf8, decodeMappings, decodeVlq } from "../packages/runtime/sourcemap.js";
 import { transpileTypeScript } from "../packages/runtime/typescript-transform.js";
+import { makeGuestFunction } from "../packages/runtime/guest-function.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -403,20 +404,54 @@ assert(parsedFor("file:///proj/plain.js").length === 1, "cache hit did not re-re
 
 // ── 7. the sync half: a vm.compileFunction-shaped body through the hook ───────
 // vm.compileFunction appends `\n//# sourceURL=<filename>` and builds via
-// globalThis.Function — index.js's OcFunction hook substitutes the woven body.
-// Here the host Function is native, so executing the woven body directly is
-// exactly what OcFunction does after a successful substitution.
+// globalThis.Function. The runtime installs makeGuestFunction() there, so the spike
+// builds that SAME constructor and calls it with the raw body: the hook has to find
+// __vvDebugHook and substitute the woven body itself.
+const GuestFunction = makeGuestFunction(Function);
 const vmBody = "const p = 6;\nconst q = p * 7;\nglobalThis.__vmResult = q;\n//# sourceURL=/proj/vmcode.js";
-const vmWoven = dbg.instrumentEvaluated(vmBody);
-assert(typeof vmWoven === "string" && vmWoven !== vmBody, "vm.compileFunction-shaped body instrumented");
+const savedHook = globalThis.__vvDebugHook;
+globalThis.__vvDebugHook = undefined;
+const unhooked = new GuestFunction(vmBody);
+assert(!String(unhooked).includes("__vvdbg."), "with no debug hook attached, the guest Function builds the body untouched");
+globalThis.__vvDebugHook = dbg; // what index.js's attach block sets
 cmd("Debugger.setBreakpointByUrl", { url: "file:///proj/vmcode.js", lineNumber: 1 });
 const vmEvalId = queue("Debugger.evaluateOnCallFrame", { callFrameId: "cf:0", expression: "p" });
 queue("Debugger.resume");
-new Function(vmWoven)();
+const hooked = new GuestFunction(vmBody);
+assert(String(hooked).includes("__vvdbg."), "the guest Function substitutes the woven body through __vvDebugHook");
+assert(hooked instanceof Function && Object.getPrototypeOf(hooked) === Function.prototype, "guest Function keeps prototype identity");
+hooked();
+globalThis.__vvDebugHook = savedHook;
 assert(globalThis.__vmResult === 42, "sync-seam body executed correctly");
 const vmPauses = pauses().filter((e) => e.params.callFrames[0].url === "file:///proj/vmcode.js");
 assert(vmPauses.length === 1 && vmPauses[0].params.callFrames[0].location.lineNumber === 1, "sync-seam pause at body line 2");
 assert(responses.get(vmEvalId).result.result.value === 6, "evaluate in the sync-seam frame");
+
+// ── 7b. a failed registration must not hand its script id out twice ──────────
+// emitScriptParsed runs AFTER scripts.set; if it throws, the catch used to
+// decrement scriptSeq anyway, so the next evaluated body got the same id as the
+// one already registered and the two scripts collided.
+{
+  let throwOnce = true;
+  const d2 = createDebugger({
+    send: (msg) => {
+      if (msg.method === "Debugger.scriptParsed") {
+        if (throwOnce) {
+          throwOnce = false;
+          throw new Error("transport hiccup");
+        }
+      }
+    },
+  });
+  d2.onCommand({ id: 1, method: "Debugger.enable", params: {} });
+  const a = d2.instrumentEvaluated("const a = 1;\n//# sourceURL=/proj/id-a.js");
+  const b = d2.instrumentEvaluated("const b = 2;\n//# sourceURL=/proj/id-b.js");
+  const c = d2.instrumentEvaluated("const c = 3;\n//# sourceURL=/proj/id-c.js");
+  assert(a === null && typeof b === "string" && typeof c === "string", "a body whose registration throws self-heals; later bodies still weave");
+  const sidOf = (woven) => (/__vvdbg\.(?:line|push)\((\d+)/.exec(woven) || [])[1];
+  // The failed body took id 1 and stays registered under it, so the next must not.
+  assert(sidOf(b) === "2" && sidOf(c) === "3", "the id taken by the failed registration is not reused (" + sidOf(b) + ", " + sidOf(c) + ")");
+}
 
 // ── 8. empirical round-trip pin of the P offset (no hand-waving) ──────────────
 // The unshifted transform map is the oracle: SSR line N ↔ original line S. The
@@ -461,7 +496,7 @@ const gate = indexSrc.indexOf("if (debugEnabled && !__dbg)");
 const install = indexSrc.indexOf("__dbg.installEvalSeam()");
 const gateEnd = indexSrc.indexOf("let exitEmitted", gate);
 assert(gate !== -1 && install > gate && install < gateEnd, "installEvalSeam() sits inside the debugEnabled attach gate (zero cost when VV_DEBUG unset)");
-assert(indexSrc.includes("const dh = globalThis.__vvDebugHook;"), "OcFunction's sync hook is one global read of __vvDebugHook");
+assert(indexSrc.includes("globalThis.Function = makeGuestFunction(globalThis.Function);"), "index.js installs the guest Function the spike drove in section 7");
 
 // ── cleanup: restore the intrinsic constructor ────────────────────────────────
 Object.getPrototypeOf(async function () {}).constructor = NativeAsyncFunction;

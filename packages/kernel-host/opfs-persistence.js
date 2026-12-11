@@ -99,9 +99,17 @@ export async function createOpfsPersistence({
   // manifest write filters them out (writeManifest): the index may not name a body the
   // lane held but never rebuilt. Entries leave when the direct drain handles the path.
   const laneResidue = new Set();
-  // Set by flush() (page hide): land the project paths and the index now, leave the
-  // caches queued — a hiding tab must not wait for a cold install to finish.
-  let flushUrgent = false;
+  // flush() calls in flight, by what they promised. A page-hide flush lands the project
+  // paths and the index now and leaves the caches queued (a hiding tab must not wait for
+  // a cold install); an includeCache flush waits for the caches too. Counted rather than
+  // one flag, because they overlap: a single flag let the second call overwrite the
+  // first's promise, so an includeCache flush with a page-hide flush landing mid-drain
+  // stopped draining the caches and returned with them still queued.
+  let urgentFlushes = 0;
+  let cacheFlushes = 0;
+  // Whether a drain may take cache work: always, unless a page-hide flush is waiting and
+  // nobody has asked for the caches.
+  const cacheAllowed = () => cacheFlushes > 0 || urgentFlushes === 0;
   // Running totals of file bytes put on disk, so flush() can report its own share.
   let writtenFiles = 0;
   let writtenBytes = 0;
@@ -524,7 +532,7 @@ export async function createOpfsPersistence({
     try {
       for (;;) {
         // Project paths always win; cache paths only run with nothing urgent queued.
-        const queue = pending.size ? pending : !flushUrgent && pendingLow.size ? pendingLow : null;
+        const queue = pending.size ? pending : cacheAllowed() && pendingLow.size ? pendingLow : null;
         if (!queue) {
           // Queue is empty, but the lane's journal is durable while its per-path files are
           // not: the index may not be written before the lane flush succeeds. A failed
@@ -585,7 +593,7 @@ export async function createOpfsPersistence({
     } finally {
       draining = false;
       // Work arrived while we were finishing (cache work waits for flush()).
-      if ((pending.size || pendingLow.size) && !flushUrgent) drain();
+      if ((pending.size || pendingLow.size) && cacheAllowed()) drain();
     }
   }
 
@@ -634,26 +642,35 @@ export async function createOpfsPersistence({
   async function flush({ includeCache = false } = {}) {
     const files0 = writtenFiles;
     const bytes0 = writtenBytes;
-    flushUrgent = !includeCache;
+    if (includeCache) cacheFlushes++;
+    else urgentFlushes++;
     try {
-      // Wait for the in-flight drain to settle, then ensure a final pass.
-      await settleDrain();
-      if (pending.size) await drain();
-      // drain() flushes the lane at the end of its pass; this covers a pass that ran no
-      // entries but left bodies in the lane. A failure HERE re-queues the lane's paths,
-      // and they are re-persisted directly (best effort) before the forced index write:
-      // the page-hide promise is "the index only names what is on disk", not "the index is
-      // written at any cost" — a manifest that names a journal-only body loses data.
-      if (laneActive && !(await flushLane())) {
+      // A drain ends by re-kicking itself when work arrived meanwhile (and the flush is
+      // not urgent), so wait for quiet before each look at the queues. With no lane this
+      // is exactly the loop flush() always had: keep draining until the queues it promises
+      // are empty, so an overlapping flush cannot return with work still queued.
+      for (;;) {
         await settleDrain();
-        if (pending.size) await drain();
+        if (pending.size || (includeCache && pendingLow.size)) {
+          await drain();
+          continue;
+        }
+        // drain() flushes the lane at the end of its pass; this covers a pass that ran no
+        // entries but left bodies in the lane. A failure HERE re-queues the lane's paths
+        // onto the direct queues, so loop and let the direct path re-persist them before
+        // the forced index write: the page-hide promise is "the index only names what is
+        // on disk", not "the index is written at any cost". failLane() turns the lane off,
+        // so this cannot repeat.
+        if (laneActive && !(await flushLane())) continue;
+        break;
       }
       // Unconditionally force the manifest: drain() only coalesces it, so a debounced
       // write may still be outstanding even with an empty queue. This is the one place
       // durability is promised, so it must not be skipped.
       await maybeWriteManifest(true);
     } finally {
-      flushUrgent = false;
+      if (includeCache) cacheFlushes--;
+      else urgentFlushes--;
       if (pending.size || pendingLow.size) kick();
     }
     return { files: writtenFiles - files0, bytes: writtenBytes - bytes0, cachePending: pendingLow.size };

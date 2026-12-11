@@ -566,6 +566,44 @@ try {
       ok(result.replayed === 1, "a delete record NEWER than a body is applied");
       ok(bodyRaw(storage, "/g/e.txt") === undefined, "…so the stale body is removed");
     }
+    // A DIRECTORY delete record older than a file under that directory: another tab
+    // re-created the folder on the direct path after the crash. getFileHandle cannot open
+    // a directory, so a guard that only looks at the path itself waves this through and
+    // the recursive remove wipes the newer tab's files.
+    {
+      let clock = 0;
+      const storage = origin({ now: () => clock });
+      const writer = await createMirrorLane();
+      await writer.remove("/proj");
+      const record = journalRecords(storage)[0];
+      crash(storage);
+      writeManifest(storage, ["/proj", "/proj/src/new.txt"]);
+      clock = record.header.t - 1000;
+      storage.writeRaw(bytes("old"), ROOT, "files", "proj", "old.txt");
+      clock = record.header.t + 1000;
+      storage.writeRaw(bytes("re-created"), ROOT, "files", "proj", "src", "new.txt");
+      const lane = await createMirrorLane();
+      const result = await lane.init();
+      ok(result.replayed === 0 && result.skipped === 1, "a directory delete OLDER than a file under it is skipped");
+      ok(bodyText(storage, "/proj/src/new.txt") === "re-created", "…so another tab's newer files in that directory survive");
+    }
+    // The same directory delete with only OLDER files under it is the crashed lane's own
+    // work and still applies.
+    {
+      let clock = 0;
+      const storage = origin({ now: () => clock });
+      const writer = await createMirrorLane();
+      await writer.remove("/proj");
+      const record = journalRecords(storage)[0];
+      crash(storage);
+      writeManifest(storage, []);
+      clock = record.header.t - 1000;
+      storage.writeRaw(bytes("old"), ROOT, "files", "proj", "src", "old.txt");
+      const lane = await createMirrorLane();
+      const result = await lane.init();
+      ok(result.replayed === 1, "a directory delete NEWER than everything under it is applied");
+      ok(!storage.hasDirectoryRaw(ROOT, "files", "proj"), "…so the whole stale directory is removed");
+    }
     // Equal milliseconds: the delete still wins, for the same granularity reason.
     {
       let clock = 0;

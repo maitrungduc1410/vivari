@@ -42,6 +42,13 @@ export function fakeOpfs({
   const root = directory();
   const stamp = (dir, name) => dir.mtimes.set(name, now());
   const handle = (dir) => ({
+    kind: "directory",
+    // FileSystemDirectoryHandle.entries(): [name, handle] pairs, directories and files.
+    // Replay's stale guard walks a directory with it before a recursive delete.
+    async *entries() {
+      for (const name of [...dir.dirs.keys()]) yield [name, handle(dir.dirs.get(name))];
+      for (const name of [...dir.files.keys()]) yield [name, await this.getFileHandle(name)];
+    },
     async getDirectoryHandle(name, { create = false } = {}) {
       if (dir.files.has(name)) throw mismatch(name);
       if (!dir.dirs.has(name) && create) dir.dirs.set(name, directory());
@@ -57,6 +64,7 @@ export function fakeOpfs({
       }
       if (!dir.files.has(name)) throw notFound("file");
       const file = {
+        kind: "file",
         // What replay's stale guard and readManifest() read: lastModified as it is on
         // "disk" right now. Snapshot the bytes, like the real Blob would.
         async getFile() {
