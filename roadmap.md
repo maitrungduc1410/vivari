@@ -4031,3 +4031,20 @@ origin to the guest's. A form posted from another site keeps that site's origin 
 Gate: checked in Chromium on play.nuxt.com's build (a JS form post, an action, a native same-origin
 form post, and a cross-site form post from another origin, which stays a 403). No headless check:
 the Service Worker runs only in a browser.
+### A module namespace has no `__esModule`
+
+Transpiled ESM marks its exports object `__esModule`, for the CommonJS side, and `import * as ns`
+and `import()` handed that same object out as the namespace, flag and all. Node's namespace has no
+such key and its `Symbol.toStringTag` is "Module". vite-node, which runs Nuxt 4's server code in
+dev, reads `__esModule` on a namespace's `default` and, finding it, uses that object as the module.
+zod 4's entry is `import * as z …; export { z, z as default }`, so its default IS a namespace, and
+`import { z } from 'zod'` came out undefined: "Cannot read properties of undefined (reading
+'object')" on every page that used zod on the server. Each transpiled module now registers its
+exports with the runtime (`__ocMarkEsm`), and the three namespace paths (`__oc_ns`, the CJS
+`import()` rewrite, `__ocImport`) hand out a live Proxy view of it that hides the flag and answers
+`Symbol.toStringTag`. `require()` still returns the exports object with the flag, as Node's
+`require(esm)` does. The registry is also the marker the `__oc_ns` note above says is missing to
+tell our ESM from `tsc`'s CJS; this change does not use it for that.
+
+Gate: three checks in `verify-node.mjs`'s ESM block, with expectations taken from real Node; the
+two namespace checks fail without the fix.

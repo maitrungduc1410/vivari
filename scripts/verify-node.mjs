@@ -1204,6 +1204,34 @@ console.log('CRYPTOX509_OK');
   assert(R.metaHasUrl === true, "esm: import.meta.url is available");
   assert(esm.stdout.includes("ESM_DYN:lazy-loaded"), "esm: dynamic import() resolves to a Promise of the module");
 
+  // A namespace carries no `__esModule` and says "Module", as Node's does; require() of
+  // the same module keeps the flag. zod 4's entry is this shape (its default export IS
+  // its namespace), and vite-node, reading `__esModule` on a namespace's default, swapped
+  // the module for it: `import { z } from 'zod'` was undefined under Nuxt's SSR.
+  kernel.writeFile(
+    "/esm/nsdef.mjs",
+    "import * as inner from './named.mjs';\nexport * from './named.mjs';\nexport { inner, inner as default };\n",
+  );
+  kernel.writeFile(
+    "/esm/ns-shape.mjs",
+    "import * as st from './nsdef.mjs';\n" +
+    "const req = (await import('module')).createRequire(import.meta.url);\n" +
+    "const m = await import('./nsdef.mjs');\n" +
+    "const fromCjs = await new Function('s', 'return import(s)')('/esm/nsdef.mjs');\n" +
+    "console.log('ESM_NS:' + JSON.stringify({\n" +
+    "  dyn: '__esModule' in m, dynDefault: '__esModule' in m.default, stat: '__esModule' in st,\n" +
+    "  fn: '__esModule' in fromCjs, keys: Object.keys(m).sort().join(), tag: Object.prototype.toString.call(m),\n" +
+    "  same: m === st && m === fromCjs && m.inner === m.default, a: m.default.a,\n" +
+    "  req: req('./nsdef.mjs').__esModule === true,\n" +
+    "}));\n",
+  );
+  const nsRun = await kernel.start("node", ["/esm/ns-shape.mjs"], { cwd: "/esm", capture: true });
+  const NS = JSON.parse((nsRun.stdout.split("\n").find((l) => l.startsWith("ESM_NS:")) || "ESM_NS:{}").slice("ESM_NS:".length));
+  assert(NS.dyn === false && NS.dynDefault === false && NS.stat === false && NS.fn === false && NS.keys === "a,b,default,inner",
+    "esm: a namespace (import(), import * as, new Function import()) has no __esModule, as in Node");
+  assert(NS.tag === "[object Module]" && NS.same === true && NS.a === 1, "esm: a namespace is one live object tagged Module");
+  assert(NS.req === true, "esm: require() of an ESM module still carries __esModule");
+
   // dynamic import() in a .cjs file must expose a FUNCTION export's own statics as
   // named exports (Node's CJS->ESM interop). Regression guard for the PGlite in-VM
   // template: its Emscripten glue does `const { createRequire } = await import('module')`,
