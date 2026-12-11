@@ -187,6 +187,21 @@ try {
   const st = await statOf(exec, "/projects/x/run.sh");
   ok((st.mode & 0o111) === 0o111, "the replay re-applied +x (" + (st.mode & 0o777).toString(8) + ")");
 
+  group("a syscall that CREATES inside a deferred project finds its directory");
+  // The same gap the Node spike pins, on real OPFS: the first syscall to reach a project is
+  // what has to create its directory, so this runs on a project nothing has touched yet.
+  await seed({ dirs: ["/projects/create"], files: [["/projects/create/keep.js", "kept"]] });
+  const cr = await openKernel({ deferRoots: ["/projects/create"] });
+  await write(cr, "/projects/create/new.js", "fresh");
+  ok((await read(cr, "/projects/create/new.js")) === "fresh", "a write of a NEW file inside a deferred project lands");
+  await call(cr, OP_MKDIR, [bytes("/projects/create/dir")]);
+  ok((await statOf(cr, "/projects/create/dir")).kind === "dir", "a mkdir inside a deferred project lands");
+  ok((await listed(cr, "/projects/create")).includes("new.js"), "readdir lists the created entry beside the deferred one");
+  await cr.persistence.flush();
+  const cr2 = await openKernel();
+  ok((await read(cr2, "/projects/create/new.js")) === "fresh", "a fresh tab restores it");
+  ok((await read(cr2, "/projects/create/keep.js")) === "kept", "…without losing what the project already held");
+
   group("the cache bodies: replayed once, dropped without reading");
   await seed({ dirs: [CACHE], files: [[CACHE + "/f1", "cache-f1"], [CACHE + "/f2", "cache-f2"]] });
   const cache = await openKernel({ deferCache: true });

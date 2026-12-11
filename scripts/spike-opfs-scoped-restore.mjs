@@ -46,13 +46,16 @@ import {
   I_RES_LEN,
   I_STATE,
   OP_EXISTS,
+  OP_LINK,
   OP_MKDIR,
   OP_OPEN,
   OP_READDIR,
+  OP_READLINK,
   OP_READ_FILE,
   OP_RENAME,
   OP_RMDIR,
   OP_STAT,
+  OP_SYMLINK,
   OP_UNLINK,
   OP_WRITE_FILE,
   STATE_REQUEST,
@@ -160,10 +163,11 @@ const rejects = async (p, msg) => {
 };
 
 // Seed an origin the way the studio does: a first tab writes the tree and flushes.
-async function seed(o, { dirs = [], files = [], modes = {} }) {
+async function seed(o, { dirs = [], files = [], modes = {}, links = [] }) {
   const t = await openKernel(o);
   for (const d of dirs) await mkdir(t, d);
   for (const [path, body] of files) await write(t, path, body);
+  for (const [target, path] of links) await call(t, OP_SYMLINK, [bytes(target), bytes(path)]);
   for (const [path, mode] of Object.entries(modes)) t.vfs.set_mode(path, mode, false);
   await t.persistence.flush();
   return t;
@@ -236,6 +240,79 @@ try {
   ok(!(await exists(t2, "/projects/p")), "…and an emptied deferred directory does rmdir");
   await call(t2, OP_RMDIR, [bytes("/projects/empty")]);
   ok(!(await exists(t2, "/projects/empty")), "an empty deferred directory rmdirs too");
+
+  // ---------------------------------------------------------------------------
+  group("a syscall that CREATES inside a deferred project finds its directory");
+  // A deferred subtree has no inodes in this tab, so these opcodes used to take ENOENT for
+  // a path the index says exists. None of them needs the entry's own bytes replayed (a
+  // truncating open must NOT replay the ones it replaces), but all of them need a
+  // directory — the deepest deferred ancestor, not merely the parent.
+  //
+  // Each case gets its OWN deferred project, still unmaterialized: the first syscall to
+  // reach a project is what has to create its directory, and a shared project would have
+  // been materialized by the case before it, hiding exactly what is being tested.
+  async function deferredProject(name, { files = [], links = [] } = {}) {
+    const o = origin();
+    const root = "/projects/" + name;
+    await seed(o, {
+      dirs: [root],
+      files: files.map(([path, body]) => [root + "/" + path, body]),
+      links: links.map(([target, path]) => [target, root + "/" + path]),
+    });
+    return { o, root, t: await openKernel(o, { deferRoots: [root] }) };
+  }
+
+  const rl = await deferredProject("rl", { files: [["existing.js", "old"]], links: [["existing.js", "link.js"]] });
+  ok(text(await call(rl.t, OP_READLINK, [bytes(rl.root + "/link.js")])) === "existing.js", "readlink of a deferred symlink answers with its target");
+
+  const lk = await deferredProject("lk", { files: [["existing.js", "old"]] });
+  await call(lk.t, OP_LINK, [bytes(lk.root + "/existing.js"), bytes(lk.root + "/hard.js")]);
+  ok((await read(lk.t, lk.root + "/hard.js")) === "old", "link() inside a deferred project creates the new name");
+
+  const wr = await deferredProject("wr");
+  await write(wr.t, wr.root + "/new.js", "fresh");
+  ok((await read(wr.t, wr.root + "/new.js")) === "fresh", "write of a NEW file inside a deferred project lands");
+
+  const md = await deferredProject("md");
+  await call(md.t, OP_MKDIR, [bytes(md.root + "/dir")]);
+  ok((await statOf(md.t, md.root + "/dir")).kind === "dir", "a non-recursive mkdir inside a deferred project lands");
+
+  const sl = await deferredProject("sl");
+  await call(sl.t, OP_SYMLINK, [bytes("nowhere"), bytes(sl.root + "/link2.js")]);
+  ok(text(await call(sl.t, OP_READLINK, [bytes(sl.root + "/link2.js")])) === "nowhere", "symlink() inside a deferred project lands");
+
+  // O_WRONLY|O_CREAT|O_TRUNC: the bytes are replaced, not replayed, and the entry it
+  // replaces must exist for the open to mean "w" instead of "create".
+  const tr = await deferredProject("tr", { files: [["existing.js", "old"]] });
+  await call(tr.t, OP_OPEN, [bytes(tr.root + "/existing.js"), u32ToBytes(0o1101), u32ToBytes(0o666)]);
+  await write(tr.t, tr.root + "/existing.js", "replaced");
+  ok((await read(tr.t, tr.root + "/existing.js")) === "replaced", "a truncating open replaces an existing deferred body");
+  await tr.t.persistence.flush();
+  const tr2 = await openKernel(tr.o);
+  ok((await read(tr2, tr.root + "/existing.js")) === "replaced", "…and a fresh tab restores the replacement, not the old bytes");
+
+  // …without O_CREAT the entry itself has to be materialized, or open(2) answers ENOENT.
+  const nc = await deferredProject("nc", { files: [["existing.js", "old"]] });
+  await call(nc.t, OP_OPEN, [bytes(nc.root + "/existing.js"), u32ToBytes(0o1001), u32ToBytes(0o666)]);
+  ok((await statOf(nc.t, nc.root + "/existing.js")).size === 0, "a truncating open WITHOUT O_CREAT finds the deferred entry");
+
+  const ex = await deferredProject("ex");
+  const existsErr = await rejects(call(ex.t, OP_MKDIR, [bytes(ex.root)]), "mkdir of a deferred directory is EEXIST");
+  ok(existsErr && existsErr.code === "EEXIST", "…with the POSIX code");
+
+  // mkdir -p two levels down: the immediate parent is in NO index (only the deferred root
+  // is), so a plain parent check would create a lookalike /projects/deep in the VFS instead
+  // of materializing the directory the index knows about.
+  const dp = await deferredProject("deep", { files: [["keep.js", "kept"]] });
+  await call(dp.t, OP_MKDIR, [bytes(dp.root + "/a/b")], FLAG_RECURSIVE);
+  ok(!dp.t.persistence.isDeferredPath(dp.root), "a recursive mkdir deep inside materialized the deferred root itself");
+  ok((await statOf(dp.t, dp.root + "/a/b")).kind === "dir", "…and created the chain");
+  const listing = await listed(dp.t, dp.root);
+  ok(listing.includes("a") && listing.includes("keep.js"), "readdir lists the new chain beside the deferred entries (" + listing.join(",") + ")");
+  await dp.t.persistence.flush();
+  const dp2 = await openKernel(dp.o);
+  ok((await statOf(dp2, dp.root + "/a/b")).kind === "dir", "a fresh tab restores that chain");
+  ok((await read(dp2, dp.root + "/keep.js")) === "kept", "…without losing what the deferred project already held");
 
   // ---------------------------------------------------------------------------
   group("a rename of a deferred directory carries its children");
