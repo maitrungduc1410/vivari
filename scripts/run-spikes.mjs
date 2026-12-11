@@ -161,9 +161,12 @@ const SPIKES = [
   { name: "opfs-multitab", file: "spike-opfs-multitab.mjs", net: false, timeout: 60000 },
   // The boot restore is SCOPED: a project's persisted subtree stays on OPFS until a
   // "vv-restore-roots" request asks for it, and cache bodies until a syscall reads them.
-  // The deferred entries stay in the shared index, hydrate is idempotent, and a delete is
-  // not undone by re-reading the index. Shipped createOpfsPersistence, no kernel, no Wasm.
-  { name: "opfs-scoped-restore", file: "spike-opfs-scoped-restore.mjs", net: false, timeout: 60000 },
+  // Drives the REAL stack over the in-memory OPFS — the wasm VFS, the shipped
+  // createOpfsPersistence, a real FsServer and the shipped deferred-hydration gate,
+  // through the real wire format — because the five ways this can lose data all live in
+  // the gate, and reading the gate off the worker's source could not see any of them.
+  // needsWasm for the crate, not for a kernel.
+  { name: "opfs-scoped-restore", file: "spike-opfs-scoped-restore.mjs", net: false, needsWasm: true, timeout: 60000 },
   // The dep cache's index (vv-depcache/__index__) is shared by every tab too: each
   // change re-reads it and writes it back under a Web Lock, so two tabs installing
   // at once keep each other's snapshots. Shipped createDepCache, no kernel, no Wasm.

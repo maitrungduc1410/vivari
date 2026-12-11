@@ -971,6 +971,9 @@ export async function createOpfsPersistence({
 
   const isDeferredPath = (path) => deferred.has(path);
   const deferredCount = () => deferred.size;
+  // The manifest entry for a deferred path, so the gate can answer "is this a
+  // directory?" before it decides between replay and an errno.
+  const deferredEntry = (path) => deferred.get(path) || null;
 
   return {
     onWrite,
@@ -982,6 +985,7 @@ export async function createOpfsPersistence({
     hydrateFile,
     dropDeferred,
     deferredNames,
+    deferredEntry,
     isDeferredPath,
     deferredCount,
   };

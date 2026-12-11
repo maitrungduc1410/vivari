@@ -17,7 +17,8 @@
 // the adapter lives here. On boot we restore the manifest into the VFS BEFORE
 // serving any syscall, but scoped: what the embedder defers (project roots, and
 // optionally the package-manager cache bodies) stays on OPFS and is replayed on
-// first use — see restore() and installDeferredHydration(). Afterwards FsServer
+// first use — see restore(), and kernel-host/deferred-hydration.js for the gate in
+// front of FsServer. Afterwards FsServer
 // forwards mutations to the adapter. With BootOptions.mirrorLane the file BODIES
 // go to a third worker (mirror-worker.js -> kernel-host/mirror-lane.js) that
 // journals them and rebuilds the per-path OPFS files off this thread; the manifest
@@ -31,23 +32,8 @@ import { createOpfsPersistence } from "../../../kernel-host/opfs-persistence.js"
 import { createMirrorLaneClient } from "../../../kernel-host/mirror-lane-client.js";
 import { discardJournalIfUnlocked } from "../../../kernel-host/mirror-lane.js";
 import { createDepCache, snapshotTreeOp, restoreTreeOp } from "../../../kernel-host/dep-cache.js";
-import {
-  decodeBytes,
-  encodeString,
-  bytesToU32,
-  OP_READ_FILE,
-  OP_OPEN,
-  OP_STAT,
-  OP_LSTAT,
-  OP_EXISTS,
-  OP_READDIR,
-  OP_LINK,
-  OP_RENAME,
-  OP_CHMOD,
-  OP_UTIMES,
-  OP_UNLINK,
-  OP_RMDIR,
-} from "../../../protocol/syscall.js";
+import { buildAccess } from "../../../kernel-host/vfs-access.js";
+import { installDeferredHydration } from "../../../kernel-host/deferred-hydration.js";
 
 const post = (type, extra, transfer) =>
   self.postMessage({ type, ...extra }, transfer && transfer.length ? transfer : undefined);
@@ -88,8 +74,6 @@ let deferRestoreRoots = null;
 // and stat normally — so each body is replayed the first time a syscall reads it
 // (see installDeferredHydration).
 let deferCacheFiles = false;
-// POSIX O_TRUNC from Node's fs.constants (the runtime passes these straight through).
-const O_TRUNC = 0o1000;
 const queue = []; // messages that arrive before the VFS finishes booting
 
 // Apply the current compression gate to the VFS. Guarded so an older wasm build
@@ -332,85 +316,6 @@ self.onmessage = (event) => {
   else queue.push(d);
 };
 
-// A small vfs-bound facade the OPFS adapter uses to read current state and to
-// replay a restore. Keeps the adapter free of any wasm-VFS dependency.
-function buildAccess(vfs) {
-  return {
-    // Current truth for one path (following nothing: lstat, so symlinks report
-    // as symlinks). Returns null if the path is gone.
-    read(path) {
-      let m;
-      try {
-        m = JSON.parse(vfs.lstat(path));
-      } catch {
-        return null;
-      }
-      if (m.kind === "dir") return { kind: "dir", mode: m.mode };
-      if (m.kind === "symlink") return { kind: "symlink", mode: m.mode, target: vfs.readlink(path) };
-      return { kind: "file", mode: m.mode, bytes: vfs.read_file(path) };
-    },
-    // Every path under `path` (inclusive), used to re-mirror a renamed subtree.
-    walk(path) {
-      const out = [];
-      const rec = (p) => {
-        let m;
-        try {
-          m = JSON.parse(vfs.lstat(p));
-        } catch {
-          return;
-        }
-        out.push(p);
-        if (m.kind === "dir") {
-          let kids = [];
-          try {
-            kids = vfs.readdir(p);
-          } catch {
-            /* not a dir anymore */
-          }
-          for (const k of kids) rec(p === "/" ? "/" + k : p + "/" + k);
-        }
-      };
-      rec(path);
-      return out;
-    },
-    mkdirp(path) {
-      try {
-        vfs.mkdir(path, true);
-      } catch {
-        /* exists */
-      }
-    },
-    writeFile(path, bytes) {
-      try {
-        vfs.write_file(path, bytes);
-      } catch {
-        /* parent missing / restore race — skip */
-      }
-    },
-    symlink(target, path) {
-      try {
-        vfs.symlink(target, path);
-      } catch {
-        /* exists */
-      }
-    },
-    // Re-apply a mode the OPFS manifest recorded. Recreating a file through
-    // write_file gives it the create-time default (0o644), so a mode the user
-    // changed was dropped on reload — a `chmod +x` script came back
-    // non-executable and the next access(X_OK) threw EACCES while stat() said
-    // 0o644. Nothing read the field, so it went unnoticed until access() began
-    // enforcing a real execute bit. Symlinks are skipped by the caller: chmod(2)
-    // on a link is a no-op, and following it would retarget the change.
-    chmod(path, mode) {
-      try {
-        vfs.set_mode(path, mode, false);
-      } catch {
-        /* gone, or a VFS build without set_mode */
-      }
-    },
-  };
-}
-
 // System/volatile dirs we never persist: coreutils are re-installed each boot,
 // and /tmp, /proc, /dev are ephemeral by definition. Everything else (your
 // /app, node_modules, /data, the package-manager caches under /home/user/.cache,
@@ -463,61 +368,6 @@ const PM_CACHE_PREFIXES = [
 ];
 const isPmCachePath = (p) =>
   PM_CACHE_PREFIXES.some((pre) => p === pre || p.startsWith(pre + "/"));
-
-// ---- deferred package-manager cache bodies: replay on first use -----------
-// The boot restore leaves cache FILE bodies on OPFS (BootOptions.deferCacheFiles);
-// directories are replayed. A syscall that needs a body's bytes asks the mirror to
-// replay exactly that file before it runs — the caller is parked in Atomics.wait, so
-// this is the same trick as writeLarge. Everything else is answered without bytes:
-//   * a truncating write replaces the content, so it must NOT replay the old bytes;
-//   * deleting a deferred entry drops its OPFS copy instead of reading it;
-//   * existence is a probe, so it is answered from the index.
-// npm/pnpm's warm-install reads (cacache's content path: stat + open/read; pnpm's
-// link/copy out of the store) all land on the replay rule.
-const OBSERVE_BYTES = new Set([
-  OP_READ_FILE,
-  OP_OPEN,
-  OP_STAT,
-  OP_LSTAT,
-  OP_LINK,
-  OP_RENAME,
-  OP_CHMOD,
-  OP_UTIMES,
-]);
-const DROP_DEFERRED = new Set([OP_UNLINK, OP_RMDIR]);
-const PROBE_ONLY = new Set([OP_EXISTS]);
-
-function installDeferredHydration(target, persistence) {
-  if (!persistence) return;
-  target.beforeRequest = (req) => {
-    if (!OBSERVE_BYTES.has(req.opcode) && !DROP_DEFERRED.has(req.opcode) && !PROBE_ONLY.has(req.opcode))
-      return null;
-    const path = decodeBytes(req.fields[0]);
-    if (!persistence.isDeferredPath(path)) return null;
-    if (PROBE_ONLY.has(req.opcode)) return { done: new Uint8Array([1]) };
-    if (DROP_DEFERRED.has(req.opcode))
-      return persistence
-        .dropDeferred(path)
-        .then((dropped) => (dropped ? { done: new Uint8Array(0) } : null));
-    if (req.opcode === OP_OPEN) {
-      const oflags = bytesToU32(req.fields[1]) | 0;
-      // 'w' (O_WRONLY|O_TRUNC) replaces the bytes; a read, a read+write or an
-      // append needs the old ones.
-      if ((oflags & 3) === 1 && (oflags & O_TRUNC) !== 0) return null;
-    }
-    return persistence.hydrateFile(path);
-  };
-  // A cache directory lists normally except for the files still deferred: merge their
-  // names in, so maintenance commands (npm cache verify, pnpm store status) see the
-  // same tree the mirror holds.
-  target.afterResponse = (req, bytes) => {
-    if (req.opcode !== OP_READDIR || persistence.deferredCount() === 0) return null;
-    const names = persistence.deferredNames(decodeBytes(req.fields[0]));
-    if (!names || !names.length) return null;
-    const listed = decodeBytes(bytes).split("\n").filter(Boolean);
-    return encodeString([...new Set([...listed, ...names])].sort().join("\n"));
-  };
-}
 
 const shouldPersist = (p) => {
   // node_modules is NOT mirrored file-by-file: it's large (thousands of files),

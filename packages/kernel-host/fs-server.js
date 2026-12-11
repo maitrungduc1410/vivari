@@ -294,11 +294,12 @@ export class FsServer {
   /**
    * Service one pending request sitting in the given client's SAB.
    *
-   * The gate (`beforeRequest`, installed by the FS worker when the OPFS mirror holds
-   * deferred file bodies) runs first: it may serve the request itself, ask for a
-   * deferred body to be replayed and only then serve it, or decline and let the
-   * opcode run immediately. Either way the reply is written from reply()/replyErr(),
-   * so the caller's Atomics.wait contract is unchanged.
+   * The gate (`beforeRequest`, installed by deferred-hydration.js when the OPFS
+   * mirror holds deferred bodies) runs first: it may serve the request itself,
+   * ask for a deferred body to be replayed and only then serve it, answer an errno
+   * from the index, or decline and let the opcode run immediately. Either way the
+   * reply is written from reply()/replyErr(), so the caller's Atomics.wait contract
+   * is unchanged.
    */
   service(clientId) {
     const c = this.clients.get(clientId);
@@ -306,18 +307,32 @@ export class FsServer {
     const opcode = Atomics.load(c.ctrl, I_OPCODE);
     const { flags, fields } = decodeRequest(c.data.slice(0, Atomics.load(c.ctrl, I_REQ_LEN)));
     const req = { opcode, flags, fields, clientId };
-    const gate = this.beforeRequest ? this.beforeRequest(req) : null;
+    this.settle(req, this.beforeRequest ? this.beforeRequest(req) : null);
+  }
+
+  /**
+   * Act on the gate's decision. A promise is the "replay first, then decide" shape:
+   * it runs on this thread while the caller stays parked, and it RESOLVES TO the
+   * decision — `{done}` for a drop, `{error}` for an errno answered from the index,
+   * null to dispatch. That resolved value used to be thrown away, so deleting a
+   * deferred file dropped its OPFS copy and then dispatched the delete at a VFS that
+   * had never heard of the path. A REJECTED replay is not its own answer: dispatch
+   * then reports the opcode's real error.
+   */
+  settle(req, gate) {
     if (gate && typeof gate.then === "function") {
-      // The replay runs on this thread while the caller stays parked. A replay that
-      // fails is not its own answer: dispatch then reports the opcode's real error.
       void gate.then(
-        () => this.complete(req),
+        (decision) => this.settle(req, decision),
         () => this.complete(req),
       );
       return;
     }
     if (gate && gate.done) {
       this.reply(req, gate.done);
+      return;
+    }
+    if (gate && gate.error) {
+      this.replyErr(req, gate.error);
       return;
     }
     this.complete(req);
