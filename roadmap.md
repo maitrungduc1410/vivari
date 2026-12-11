@@ -4018,6 +4018,19 @@ Gate: `scripts/spike-node-fd-builtin.mjs` (offline), each against real Node; 6 o
 
 Not supported: `node --test` and `run()` (they spawn a child per file with `--test-reporter-destination`), coverage (needs the inspector; it warns, as Node does without one), `mock.module()` (needs the ESM loader's hooks), and watch mode. Our `assert` is hand-written, so a failing assertion's message can differ from Node's. Gate: `scripts/spike-node-test.mjs` (offline), three test files run on the host and in the VM with identical transcripts and exit codes required.
 
+### A preview's POST carries the guest's own `Origin`
+
+The browser adds `Origin` to a fetch after the Service Worker, so the guest server got none, and a
+form navigation's carried the preview's page origin rather than the guest's (`127.0.0.1:<port>`,
+the Host the bridge sends). A server that checks it, as CSRF guards do, refused every POST from its
+own page: `@nuxthub/functions` answered "Cross-site requests to server functions are forbidden". The
+Service Worker now adds `Origin` where a browser would on a same-origin request (any method but GET
+and HEAD), from a navigation's referrer or else the worker's origin, and rewrites the worker's own
+origin to the guest's. A form posted from another site keeps that site's origin and is still refused.
+
+Gate: checked in Chromium on play.nuxt.com's build (a JS form post, an action, a native same-origin
+form post, and a cross-site form post from another origin, which stays a 403). No headless check:
+the Service Worker runs only in a browser.
 ### A module namespace has no `__esModule`
 
 Transpiled ESM marks its exports object `__esModule`, for the CommonJS side, and `import * as ns`
