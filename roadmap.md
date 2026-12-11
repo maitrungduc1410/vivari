@@ -4001,6 +4001,8 @@ The same probe turned up two more gaps in that surface, closed here because they
 
 **Follow-up: four differences from Node's parser, found by fuzzing.** Hand-picked vectors all matched; 200,000 random inputs diffed against the host's `util.parseEnv` did not. (1) Node trims whitespace after an unquoted value (and after an unterminated quote, which takes the same path), so `A=1` followed by an indented `# c=2` is a comment there and was a key named `# c` here. After a quoted value Node does not trim, and that is kept. (2) Keys were sorted with `Array#sort`, which compares UTF-16 code units; `std::map<std::string>` compares UTF-8 bytes, so an emoji key came before `！` here and after it in Node. (3) and (4) Node returns a null-prototype object, so `__proto__=x` is an ordinary own key; ours was a plain object that dropped the key, and the spike had pinned that as Node's behaviour without asking Node. Separately, `node --env-file=a --env-file=b` let the first file win; Node lets the later file win between files while the starting environment still wins over both. After the fix: 0 differences in 900,000 fuzzed inputs, and the spike's new checks (12 of them) fail against the previous parser and shim.
 
+**A red `util-parseenv` off the runtime's Node line is the host, not the binding.** The spike is differential: it parses the same input on the host and in the VM and compares. That makes the host the oracle, and Node 24 has `util.parseEnv` too — while predating two Node 26 rules, a null-prototype result and `__proto__` as an ordinary own key. On Node 24.24.0 the two host-side checks failed with every VM assertion green, which reads exactly like a regression in the binding. `run-spikes.mjs` now states the mismatch once at startup and `spike-util-parseenv.mjs` skips its host half with a note (the pinned table is the Node-26 truth and still runs): 70 checks green on 24.24.0 with the note, 116 on 26.14.0 without it.
+
 ### `fs.writeFileSync(fd)` writes to the fd; `process.getBuiltinModule` exists
 
 `writeFileUtf8`, the binding Node's `fs.writeFileSync` calls for a string, always opened its first argument as a path. Given an fd, as `FileHandle.writeFile` gives it, it created a file named after the number at the root and left the fd's file empty, which is how pnpm's `pnpm-lock.yaml` came out empty in the VM. It now writes to the fd it is given and leaves it open. `process.getBuiltinModule(id)` answers a builtin through the module system, or `undefined` for anything that is not one; Nitro 3 (Nuxt 5) reaches `node:fs` and `node:url` through it at startup. Both shipped in [play-nuxt](https://github.com/atinux/play-nuxt)'s patched build since 1.3.6.
@@ -4028,3 +4030,42 @@ Not supported: `node --test` and `run()` (they spawn a child per file with `--te
 - `init()` replayed a crashed journal unconditionally, so a tab that crashed before a flush could roll a NEWER direct-path write back on the next boot. Replay is now stale-guarded against the mirror's own index and the body `lastModified` (see ARCHITECTURE §5), a boot that does not use the lane calls `discardJournalIfUnlocked()`, and a lane that does not answer within 5 s is terminated and treated as unavailable instead of stalling boot.
 
 The FS-worker/opfs-persistence side is what enforces the manifest barrier and the fallback; the lane core is exercised end to end against a fake OPFS in `spike-opfs-mirror-lane.mjs`.
+### SSR breakpoints bind on the original `.ts` line — the debugger's eval seam
+
+The breakpoint debugger instrumented guest code in the require loader, but Vite's SSR ModuleRunner evaluates modules with `new AsyncFunction(...)` — SSR/backend sources never passed the loader, so their breakpoints never bound. **The obvious premise was wrong:** there is no native `globalThis.AsyncFunction` to patch; Vite captures `async function(){}.constructor` (the intrinsic `%AsyncFunction.prototype%.constructor`) AT IMPORT TIME (`module-runner.js:23`), so a bare global assignment is inert. Option 1 patches the intrinsic prototype's constructor at debug attach — before the entry compiles, hence before vite loads — and Vite then captures the patched one. Chosen over a vite-specific `ESModulesEvaluator.prototype` wrap: generic, no vite-specific code in the runtime, catches any evaluator plus `vm.compileFunction` (the sync `OcFunction` hook in `index.js`, one `__vvDebugHook` global read per call). Two properties of the intrinsic made this non-obvious: the constructor is NON-WRITABLE (configurable), unlike `Function.prototype.constructor`, so it takes `Object.defineProperty`; and Vite appends its sourcemap INLINE (base64), pre-shifted by P+1 into AsyncFunction function-source coordinates, while probes report BODY lines (the `'use strict'` line included) — so bodyLine L maps at L+P (P = wrapper padding, measured via native `toString` the way Vite does; P=2 on V8), pinned empirically three ways in the offline spike. Weaving is line-preserving, so the inline map survives it.
+
+`debugger.js` gained `instrumentEvaluated(body)` + `installEvalSeam()`, with the remap (`sourcemap.js`, a dependency-free base64→UTF-8 + VLQ decoder + 1-based line mapper in the lazy debug chunk) wired into `setBreakpointByUrl`, `bindPending`, `buildCallFrames` and `getPossibleBreakpoints`. SSR HMR re-evals constantly, so a second registration for a URL REBINDS existing breakpoints old→new through the new map using the stored source line (`bp.sourceLine`) — else they orphan on the old sid. Old recs stay registered while in-flight frames may reference them; a per-url hash+exact-compare cache skips identical re-evals, and a failed weave self-heals to the native body (reclaiming the sid).
+
+**Evidence.** `scripts/spike-debugger-ssr-seam.mjs` (offline, 66 assertions in either mode) drives the REAL vite ModuleRunner + ssrTransform with a fake fetchModule transport against `createDebugger`; it is dual-mode because the CI toolchain gates run without node_modules (bare-tree fallback with an independent VLQ encoder oracle). `scripts/spike-debugger-ssr.mjs` (net, boots a kernel) is the in-VM acceptance, on vite 8.3.8 resolved in-VM: a breakpoint on the ORIGINAL `src/api.ts` line 5 pauses at `lineNumber` 4 (0-based) through the real ModuleRunner, `evaluateOnCallFrame('local') === 42`, stepOver onto the next source line reads `'total' === 43`, and resume completes the request — HTTP 200 `{"answer":43}`. node_modules stays excluded (no `scriptParsed`, breakpoint `locations: []`), and a control boot WITHOUT `VV_DEBUG` serves normally with zero debug targets. The headless harness had never forwarded the debug SAB — `lib/spike-harness.mjs` + `process-worker.mjs` now carry `debugSab`/`debugLang` in init/bootProcess and handle `dbg-cmd` → `dispatchDebugCommand`, mirroring the browser twin (additive; null for non-debug processes).
+
+**Limitations (deliberate).** Lines remap, NAMES do not — `evaluateOnCallFrame`/Variables see transformed identifiers (`__vite_ssr_import_0__…`); remapping through `map.names` is future polish. Indirect eval (`vm.runInThisContext`, the loader's `compileWrapper`) is unreachable by any constructor seam — out of scope; the loader path is instrumented at its source. Without an inline map (or without `sourcesContent`) the body registers honestly as its own script, never guessed lines. Chosen over the alternatives: no public SDK surface change — the debug hook is internal runtime glue.
+### A preview's POST carries the guest's own `Origin`
+
+The browser adds `Origin` to a fetch after the Service Worker, so the guest server got none, and a
+form navigation's carried the preview's page origin rather than the guest's (`127.0.0.1:<port>`,
+the Host the bridge sends). A server that checks it, as CSRF guards do, refused every POST from its
+own page: `@nuxthub/functions` answered "Cross-site requests to server functions are forbidden". The
+Service Worker now adds `Origin` where a browser would on a same-origin request (any method but GET
+and HEAD), from a navigation's referrer or else the worker's origin, and rewrites the worker's own
+origin to the guest's. A form posted from another site keeps that site's origin and is still refused.
+
+Gate: checked in Chromium on play.nuxt.com's build (a JS form post, an action, a native same-origin
+form post, and a cross-site form post from another origin, which stays a 403). No headless check:
+the Service Worker runs only in a browser.
+### A module namespace has no `__esModule`
+
+Transpiled ESM marks its exports object `__esModule`, for the CommonJS side, and `import * as ns`
+and `import()` handed that same object out as the namespace, flag and all. Node's namespace has no
+such key and its `Symbol.toStringTag` is "Module". vite-node, which runs Nuxt 4's server code in
+dev, reads `__esModule` on a namespace's `default` and, finding it, uses that object as the module.
+zod 4's entry is `import * as z …; export { z, z as default }`, so its default IS a namespace, and
+`import { z } from 'zod'` came out undefined: "Cannot read properties of undefined (reading
+'object')" on every page that used zod on the server. Each transpiled module now registers its
+exports with the runtime (`__ocMarkEsm`), and the three namespace paths (`__oc_ns`, the CJS
+`import()` rewrite, `__ocImport`) hand out a live Proxy view of it that hides the flag and answers
+`Symbol.toStringTag`. `require()` still returns the exports object with the flag, as Node's
+`require(esm)` does. The registry is also the marker the `__oc_ns` note above says is missing to
+tell our ESM from `tsc`'s CJS; this change does not use it for that.
+
+Gate: three checks in `verify-node.mjs`'s ESM block, with expectations taken from real Node; the
+two namespace checks fail without the fix.

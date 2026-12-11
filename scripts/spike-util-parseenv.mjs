@@ -26,6 +26,7 @@
 import nodeUtil from "node:util";
 import { bootSpikeKernel } from "./lib/spike-harness.mjs";
 import { parseEnv } from "../packages/runtime/node/bindings/dotenv.js";
+import { NODE_TAG } from "./vendor-node-lib.mjs";
 
 let failed = 0;
 const ok = (cond, msg, got) => {
@@ -106,12 +107,23 @@ const VECTORS = [
 ];
 
 const oracle = typeof nodeUtil.parseEnv === "function" ? nodeUtil.parseEnv : null;
+// The host is the oracle ONLY when it is the line the runtime reports. Node 24 has
+// util.parseEnv too, but predates two Node 26 rules (a null-prototype result, and
+// `__proto__` as an ordinary own key), so comparing against it would be comparing
+// against a different implementation. The pinned table is the Node-26 truth either
+// way; only the host half is skipped, and the reason is printed.
+const hostIsOracle = process.version === NODE_TAG;
+if (oracle && !hostIsOracle) {
+  console.log(
+    `  note: host Node ${process.version} is not the runtime line (${NODE_TAG}); host-oracle checks skipped, the pinned table still asserts Node ${NODE_TAG} behaviour`,
+  );
+}
 if (!oracle) console.log("  note: host Node has no util.parseEnv (<22.9), pinned table only");
 for (const [src, want] of VECTORS) {
   const got = parseEnv(src);
   const same = JSON.stringify(got) === JSON.stringify(want);
   ok(same, JSON.stringify(src), same ? undefined : { got, want });
-  if (oracle) {
+  if (oracle && hostIsOracle) {
     const reference = oracle(src);
     ok(JSON.stringify(reference) === JSON.stringify(got), "  same as the host parser", JSON.stringify(reference));
   }
@@ -124,13 +136,13 @@ console.log("== the object Node returns ==");
   const o = parseEnv("B=2\nA=1\nC=3");
   ok(JSON.stringify(Object.keys(o)) === '["A","B","C"]', "keys are enumerated in sorted order, like Node", Object.keys(o));
   ok(Object.getPrototypeOf(o) === null, "a null-prototype object, like Node's");
-  if (oracle) ok(Object.getPrototypeOf(oracle("A=1")) === null, "  and the host's is one too");
+  if (oracle && hostIsOracle) ok(Object.getPrototypeOf(oracle("A=1")) === null, "  and the host's is one too");
   // On a null-prototype object `__proto__` is an ordinary key, so it is KEPT, and nothing
   // is polluted. An earlier version dropped it and asserted that Node does too, without
   // asking Node: it does not.
   const proto = parseEnv("__proto__=p");
   ok(JSON.stringify(Object.keys(proto)) === '["__proto__"]' && proto.__proto__ === "p", "__proto__=p is an own key", Object.keys(proto));
-  if (oracle) ok(JSON.stringify(Object.entries(oracle("__proto__=p"))) === JSON.stringify(Object.entries(proto)), "  same as the host parser");
+  if (oracle && hostIsOracle) ok(JSON.stringify(Object.entries(oracle("__proto__=p"))) === JSON.stringify(Object.entries(proto)), "  same as the host parser");
   ok(({}).p === undefined, "and pollutes nothing");
 }
 
