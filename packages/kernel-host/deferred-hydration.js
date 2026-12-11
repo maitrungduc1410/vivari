@@ -34,18 +34,23 @@ import {
   OP_EXISTS,
   OP_LINK,
   OP_LSTAT,
+  OP_MKDIR,
   OP_OPEN,
   OP_READDIR,
+  OP_READLINK,
   OP_READ_FILE,
   OP_RENAME,
   OP_RMDIR,
   OP_STAT,
+  OP_SYMLINK,
   OP_UNLINK,
   OP_UTIMES,
+  OP_WRITE_FILE,
 } from "../protocol/syscall.js";
 
 // POSIX O_TRUNC from Node's fs.constants (the runtime passes these straight through).
 const O_TRUNC = 0o1000;
+const O_EXCL = 0o200;
 
 // Opcodes that need the bytes: reads, metadata, hard links, a chmod/utimes that has
 // to land on the real inode, and a rename (of either end).
@@ -54,6 +59,7 @@ export const OBSERVE_BYTES = new Set([
   OP_OPEN,
   OP_STAT,
   OP_LSTAT,
+  OP_READLINK,
   OP_LINK,
   OP_RENAME,
   OP_CHMOD,
@@ -61,6 +67,16 @@ export const OBSERVE_BYTES = new Set([
 ]);
 export const DROP_DEFERRED = new Set([OP_UNLINK, OP_RMDIR]);
 export const PROBE_ONLY = new Set([OP_EXISTS]);
+// Opcodes that CREATE a name, and the request field that names it. The new name's
+// parent may be a deferred directory with no inode yet, so without the gate they all
+// failed ENOENT inside a project that was not opened yet (a write, a non-recursive
+// mkdir, a symlink, a hard link's new name). OP_OPEN is handled with its flags below.
+export const CREATES = new Map([
+  [OP_WRITE_FILE, 0],
+  [OP_MKDIR, 0],
+  [OP_SYMLINK, 1],
+  [OP_LINK, 1],
+]);
 
 // An errno in the shape the syscall client turns into err.code: fs-client.js sets
 // \`code\` to the response string, and bindings/fs.js labels a bare POSIX token.
@@ -79,6 +95,19 @@ const parentOf = (p) => {
 export function installDeferredHydration(server, persistence) {
   if (!persistence) return;
 
+  // What a syscall that creates `dest` must replay first. `replacesFile`: a write that
+  // replaces a deferred FILE's bytes needs only the parent, never the old body.
+  function prepareCreate(dest, replacesFile) {
+    const work = [];
+    const entry = persistence.isDeferredPath(dest) ? persistence.deferredEntry(dest) : null;
+    if (entry && !(replacesFile && entry.k === "file")) {
+      work.push(persistence.hydrateFile(dest)); // hydrateFile mkdirps the parent too
+    } else if (persistence.isDeferredPath(parentOf(dest))) {
+      work.push(persistence.hydrateFile(parentOf(dest)));
+    }
+    return work;
+  }
+
   server.beforeRequest = (req) => {
     const op = req.opcode;
     const isRename = op === OP_RENAME;
@@ -87,10 +116,24 @@ export function installDeferredHydration(server, persistence) {
       op !== OP_READDIR &&
       !OBSERVE_BYTES.has(op) &&
       !DROP_DEFERRED.has(op) &&
-      !PROBE_ONLY.has(op)
+      !PROBE_ONLY.has(op) &&
+      !CREATES.has(op)
     )
       return null;
     const path = decodeBytes(req.fields[0]);
+
+    // A creating syscall needs the new name's PARENT to exist in the VFS. When the
+    // name itself is deferred, replaying it lets the VFS give the real answer for an
+    // existing name (EEXIST for mkdir/symlink/link, EISDIR for a write over a
+    // directory); a plain write over a deferred FILE replaces the bytes, so only the
+    // parent is needed and the old body is never read. A hard link's SOURCE still has
+    // to be replayed too, which is why OP_LINK also stays in OBSERVE_BYTES.
+    if (CREATES.has(op)) {
+      const dest = decodeBytes(req.fields[CREATES.get(op)]);
+      const work = prepareCreate(dest, op === OP_WRITE_FILE);
+      if (op === OP_LINK && persistence.isDeferredPath(path)) work.push(persistence.hydrateFile(path));
+      return work.length ? Promise.all(work).then(() => null) : null;
+    }
 
     // A rename needs BOTH ends materialized. The source: OP_RENAME used to hydrate
     // only the directory entry itself, so moving a deferred project moved an empty
@@ -102,12 +145,22 @@ export function installDeferredHydration(server, persistence) {
       const destParent = parentOf(to);
       const work = [];
       if (persistence.isDeferredPath(path)) work.push(persistence.hydrateSubtree(path));
-      if (persistence.isDeferredPath(destParent)) work.push(persistence.hydrateFile(destParent));
+      // A destination that is itself deferred has to be real too, or the VFS sees no
+      // target: a rename over a deferred non-empty directory would succeed instead of
+      // failing ENOTEMPTY, and the target's deferred children would later be merged
+      // into the directory that replaced it.
+      if (persistence.isDeferredPath(to)) work.push(persistence.hydrateSubtree(to));
+      else if (persistence.isDeferredPath(destParent)) work.push(persistence.hydrateFile(destParent));
       // Resolve first, THEN dispatch (FsServer.settle re-enters with the decision).
       return work.length ? Promise.all(work).then(() => null) : null;
     }
 
     if (!persistence.isDeferredPath(path)) {
+      // An open that may create the file (O_CREAT) needs the parent like any other
+      // creating syscall. Without O_CREAT the missing parent is a real ENOENT.
+      if (op === OP_OPEN && persistence.isDeferredPath(parentOf(path))) {
+        return persistence.hydrateFile(parentOf(path)).then(() => null);
+      }
       // Not deferred itself — but a directory whose FILE bodies are deferred has no
       // entries for them in the VFS, so rmdir(2) would see an empty directory, succeed,
       // and the drain would then delete bodies the index still lists. POSIX says
@@ -153,9 +206,13 @@ export function installDeferredHydration(server, persistence) {
 
     if (op === OP_OPEN) {
       const oflags = bytesToU32(req.fields[1]) | 0;
-      // 'w' (O_WRONLY|O_TRUNC) replaces the bytes; a read, a read+write or an
-      // append needs the old ones.
-      if ((oflags & 3) === 1 && (oflags & O_TRUNC) !== 0) return null;
+      // 'w' (O_WRONLY|O_TRUNC) replaces the bytes of a FILE, so the old ones are not
+      // read — but the parent still has to exist, and 'wx' (O_EXCL) must see the file
+      // to fail EEXIST. A read, a read+write or an append needs the old bytes.
+      if (entry.k === "file" && (oflags & 3) === 1 && (oflags & O_TRUNC) !== 0 && (oflags & O_EXCL) === 0) {
+        const work = prepareCreate(path, true);
+        return work.length ? Promise.all(work).then(() => null) : null;
+      }
     }
     return persistence.hydrateFile(path);
   };

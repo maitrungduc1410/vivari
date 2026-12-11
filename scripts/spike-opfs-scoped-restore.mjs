@@ -46,13 +46,16 @@ import {
   I_RES_LEN,
   I_STATE,
   OP_EXISTS,
+  OP_LINK,
   OP_MKDIR,
   OP_OPEN,
   OP_READDIR,
+  OP_READLINK,
   OP_READ_FILE,
   OP_RENAME,
   OP_RMDIR,
   OP_STAT,
+  OP_SYMLINK,
   OP_UNLINK,
   OP_WRITE_FILE,
   STATE_REQUEST,
@@ -346,6 +349,103 @@ try {
   ok(t8.deferred === 2, "the replayed project is deferred at boot (" + t8.deferred + ")");
   ok(bodyOf(o8.storage, "/projects/j/k.js") !== undefined, "…so its body is still on OPFS");
   ok((await read(t8, "/projects/j/k.js")) === "from-journal", "and the deferred hydrate serves the replayed bytes");
+  // ---------------------------------------------------------------------------
+  group("creating a name inside a project that is not opened yet");
+  // A deferred project has no inodes, so every syscall that creates a name needs its
+  // parent replayed first. Before the gate covered them, each of these failed ENOENT
+  // on a directory the index says exists. An existing deferred name must also keep
+  // its POSIX answer (EEXIST, EISDIR), which the VFS only gives once it can see it.
+  // Each case gets a FRESH deferred project: a step that replays the parent would
+  // otherwise make every later case pass for the wrong reason.
+  const W_CREAT_TRUNC = u32ToBytes(0o1101);
+  const W_CREAT = u32ToBytes(0o101);
+  const WX = u32ToBytes(0o1301);
+  const MODE = u32ToBytes(0o644);
+  const fresh = async () => {
+    const of = origin();
+    const sf = await seed(of, {
+      dirs: ["/projects/m", "/projects/m/sub"],
+      files: [["/projects/m/a.js", "old-a"], ["/projects/m/sub/b.js", "old-b"]],
+    });
+    sf.vfs.symlink("a.js", "/projects/m/ln");
+    sf.persistence.onWrite("/projects/m/ln");
+    await sf.persistence.flush();
+    return openKernel(of, { deferRoots: ["/projects/m"] });
+  };
+  const attempt = async (t, msg, fn) => {
+    try {
+      await fn(t);
+      return true;
+    } catch (e) {
+      ok(false, msg + " (" + ((e && e.code) || e) + ")");
+      return false;
+    }
+  };
+  let t9 = await fresh();
+  ok(t9.deferred === 5, "the project is deferred (" + t9.deferred + ")");
+  if (await attempt(t9, "writeFile of a new file", (t) => write(t, "/projects/m/sub/c.js", "c")))
+    ok((await read(t9, "/projects/m/sub/c.js")) === "c", "writeFile of a new file in a deferred project");
+  ok(t9.persistence.isDeferredPath("/projects/m/sub/b.js"), "…without replaying the sibling bodies");
+  t9 = await fresh();
+  if (await attempt(t9, "truncating open", (t) => call(t, OP_OPEN, [bytes("/projects/m/sub/b.js"), W_CREAT_TRUNC, MODE]))) {
+    ok(!t9.persistence.isDeferredPath("/projects/m/sub/b.js"), "a truncating open of a deferred file opens it");
+    ok((await read(t9, "/projects/m/sub/b.js")) === "", "…truncated, never replaying the old body");
+  }
+  t9 = await fresh();
+  if (await attempt(t9, "O_CREAT open", (t) => call(t, OP_OPEN, [bytes("/projects/m/sub/d.js"), W_CREAT, MODE])))
+    ok(t9.vfs.exists("/projects/m/sub/d.js"), "an O_CREAT open of a new name creates it");
+  t9 = await fresh();
+  if (await attempt(t9, "readlink", async (t) => ok(text(await call(t, OP_READLINK, [bytes("/projects/m/ln")])) === "a.js", "readlink of a deferred symlink"))) {
+    /* asserted inside */
+  }
+  t9 = await fresh();
+  if (await attempt(t9, "non-recursive mkdir", (t) => call(t, OP_MKDIR, [bytes("/projects/m/sub/dir2")], 0)))
+    ok(t9.vfs.exists("/projects/m/sub/dir2"), "a non-recursive mkdir inside the project");
+  t9 = await fresh();
+  if (await attempt(t9, "symlink", (t) => call(t, OP_SYMLINK, [bytes("b.js"), bytes("/projects/m/sub/ln2")])))
+    ok(t9.vfs.readlink("/projects/m/sub/ln2") === "b.js", "a symlink inside the project");
+  t9 = await fresh();
+  if (await attempt(t9, "hard link from a deferred file", (t) => call(t, OP_LINK, [bytes("/projects/m/sub/b.js"), bytes("/projects/m/sub/e.js")])))
+    ok((await read(t9, "/projects/m/sub/e.js")) === "old-b", "a hard link from a deferred file carries its bytes");
+  t9 = await fresh();
+  await rejects(call(t9, OP_MKDIR, [bytes("/projects/m/sub")], 0), "mkdir of a deferred directory is still EEXIST");
+  await rejects(write(t9, "/projects/m/sub", "x"), "writeFile over a deferred directory is still refused");
+  ok((await read(t9, "/projects/m/sub/b.js")) === "old-b", "…and the directory's body survives both");
+  t9 = await fresh();
+  await rejects(call(t9, OP_OPEN, [bytes("/projects/m/sub/b.js"), WX, MODE]), "an O_EXCL open of a deferred file is EEXIST");
+  ok((await read(t9, "/projects/m/sub/b.js")) === "old-b", "…and the file kept its bytes");
+  t9 = await fresh();
+  await rejects(call(t9, OP_LINK, [bytes("/projects/m/a.js"), bytes("/projects/m/sub/b.js")]), "a hard link onto a deferred name is EEXIST");
+  // A rename onto a deferred directory must behave exactly as onto a materialized one.
+  // (The crate replaces a non-empty target rather than failing ENOTEMPTY; that is a VFS
+  // gap of its own, so this asserts sameness, not POSIX.) What it must NOT do is leave
+  // the old target's children deferred under the new directory, where readdir would
+  // merge them in and a read would replay them into a tree that no longer has them.
+  const o11 = origin();
+  await seed(o11, { dirs: ["/projects/q", "/projects/q/full", "/projects/q/other"], files: [["/projects/q/full/f.js", "f"]] });
+  const t11 = await openKernel(o11, { deferRoots: ["/projects/q"] });
+  const control = new wasm.VirtualFileSystem();
+  control.mkdir("/q/full", true);
+  control.mkdir("/q/other", true);
+  control.write_file("/q/full/f.js", bytes("f"));
+  let controlAccepted = true;
+  try {
+    control.rename("/q/other", "/q/full");
+  } catch {
+    controlAccepted = false;
+  }
+  let accepted = true;
+  try {
+    await call(t11, OP_RENAME, [bytes("/projects/q/other"), bytes("/projects/q/full")]);
+  } catch {
+    accepted = false;
+  }
+  ok(accepted === controlAccepted, "rename onto a deferred directory answers as onto a materialized one");
+  ok(!t11.persistence.isDeferredPath("/projects/q/full/f.js"), "…and leaves none of the old target's children deferred");
+  ok(
+    (await listed(t11, "/projects/q/full")).includes("f.js") === control.readdir("/q/full").includes("f.js"),
+    "…so the listing matches the materialized case",
+  );
 } finally {
   Object.defineProperty(globalThis, "navigator", { configurable: true, value: originalNavigator });
 }
