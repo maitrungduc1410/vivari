@@ -734,7 +734,14 @@ export async function createOpfsPersistence({
   //
   // Both share materialize(): the replay order and the per-entry error handling are
   // the easy things to let drift apart.
-  async function materialize(entries, onProgress) {
+  // `stillWanted` guards a HYDRATE, never the boot restore: entries replayed from
+  // OPFS while the FsServer keeps serving other processes can be invalidated mid-read
+  // (another client wrote or deleted that path), and those bytes are already stale —
+  // replaying them overwrites the newer write, or resurrects the deleted path, and
+  // because the replay writes through `access` (past `onWrite`) the VFS and the mirror
+  // then disagree. hydrateFile() has always re-checked; this is the same check for the
+  // subtree path.
+  async function materialize(entries, onProgress, stillWanted) {
     // Recreate in a safe order: dirs (shallow → deep), then files, then symlinks
     // (a symlink's target may live anywhere in the tree).
     const order = { dir: 0, file: 1, symlink: 2 };
@@ -761,7 +768,9 @@ export async function createOpfsPersistence({
         } else if (m.k === "file") {
           const slash = path.lastIndexOf("/");
           if (slash > 0) access.mkdirp(path.slice(0, slash));
-          access.writeFile(path, await readBytes(path));
+          const bytes = await readBytes(path);
+          if (stillWanted && !stillWanted(path)) continue;
+          access.writeFile(path, bytes);
         } else if (m.k === "symlink") {
           const slash = path.lastIndexOf("/");
           if (slash > 0) access.mkdirp(path.slice(0, slash));
@@ -899,7 +908,7 @@ export async function createOpfsPersistence({
     const selected = [];
     for (const [path, m] of deferred) if (within(path)) selected.push([path, m]);
     if (!selected.length) return 0;
-    const n = await materialize(selected, onProgress);
+    const n = await materialize(selected, onProgress, (p) => deferred.has(p));
     // "Attempted" is what matters: an entry whose OPFS blob is gone (another tab
     // deleted the project after this one booted) cannot be materialized, and a retry
     // on the next open would re-read the same missing blob.
@@ -928,12 +937,42 @@ export async function createOpfsPersistence({
         access.writeFile(path, bytes);
       } else if (m.k === "symlink") access.symlink(m.t, path);
       else access.mkdirp(path);
+      // Re-apply the recorded mode, exactly as materialize() does. write_file gives a
+      // file the create-time default (0o644) and mkdir gives a directory 0o755, so a
+      // lazy replay used to drop a chmod the boot restore preserved: a `+x` script came
+      // back non-executable and the next access(X_OK) threw EACCES. Symlinks are
+      // skipped — chmod(2) on a link is a no-op.
+      if (m.k !== "symlink" && typeof access.chmod === "function") {
+        try {
+          access.chmod(path, m.m);
+        } catch {
+          /* a VFS build without set_mode, or the path vanished — keep restoring */
+        }
+      }
     } catch {
       ok = false;
     }
     forgetDeferred(path);
     if (ok) materialized.add(path);
     return ok;
+  }
+
+  // Materialize a deferred DIRECTORY and everything the index holds under it. A
+  // per-file replay is enough when a syscall names one path, but not when it moves a
+  // whole tree: rename(2) takes the directory's inode and its children together, so
+  // hydrating only the entry itself moved an empty directory, and onRename's
+  // onDelete(from) then dropped the deferred children the move never carried.
+  async function hydrateSubtree(path) {
+    const m = deferred.get(path);
+    if (!m) return false;
+    if (m.k !== "dir") return hydrateFile(path);
+    const pre = path + "/";
+    const selected = [];
+    for (const [p, e] of deferred) if (p === path || p.startsWith(pre)) selected.push([p, e]);
+    if (!selected.length) return hydrateFile(path);
+    const n = await materialize(selected, undefined, (p) => deferred.has(p));
+    for (const [p] of selected) forgetDeferred(p);
+    return n > 0;
   }
 
   // Remove a deferred entry WITHOUT replaying it: the caller is deleting it (cacache
@@ -983,6 +1022,7 @@ export async function createOpfsPersistence({
     restore,
     hydrate,
     hydrateFile,
+    hydrateSubtree,
     dropDeferred,
     deferredNames,
     deferredEntry,
