@@ -192,7 +192,9 @@ function helpers(fileUrl, filename) {
     // transpiled ESM sets `__esModule` too (below), and one with no `export default` would
     // get a synthesised `ns.default = m` Node never gives it. Telling the two apart needs a
     // marker `__esModule` cannot carry. Known and recorded in roadmap.md, not an oversight.
-    "const __oc_ns=function(m){if(m&&m.__esModule)return m;var ns=Object.create(null);if(m)for(var k of Object.keys(m)){Object.defineProperty(ns,k,{enumerable:true,configurable:true,get:(function(k){return function(){return m[k];};})(k)});}ns.default=m;Object.defineProperty(ns,'__esModule',{value:true});return ns;};" +
+    // Our own transpiled ESM gets the namespace view the runtime registered for it
+    // (index.js, __ocMarkEsm): Node's namespace has no `__esModule` and says "Module".
+    "const __oc_ns=function(m){var __oc_v=globalThis.__ocEsmNamespace&&globalThis.__ocEsmNamespace(m);if(__oc_v)return __oc_v;if(m&&m.__esModule)return m;var ns=Object.create(null);if(m)for(var k of Object.keys(m)){Object.defineProperty(ns,k,{enumerable:true,configurable:true,get:(function(k){return function(){return m[k];};})(k)});}ns.default=m;Object.defineProperty(ns,'__esModule',{value:true});return ns;};" +
     // Each getter MUST close over its OWN `k` (per-iteration IIFE), not the shared
     // loop `var k` — otherwise every re-exported name resolves to the LAST key of
     // `m`. That desync silently collapses all of `export * from 'x'`'s names onto
@@ -549,7 +551,7 @@ export function rewriteCjsDynamicImport(source, filename) {
   // objects dropped it, surfacing as a minified "e is not a function" in PGlite.create().
   const head =
     "const __oc_import=function(s){return Promise.resolve().then(function(){" +
-    "var m=require(s);if(m&&m.__esModule)return m;" +
+    "var m=require(s);var __oc_v=globalThis.__ocEsmNamespace&&globalThis.__ocEsmNamespace(m);if(__oc_v)return __oc_v;if(m&&m.__esModule)return m;" +
     "var ns=Object.create(null);if(m&&(typeof m==='object'||typeof m==='function'))for(var k of Object.keys(m))ns[k]=m[k];ns.default=m;return ns;" +
     "});};";
   return head + applyEdits(source, edits);
@@ -803,6 +805,7 @@ export function transpileEsm(source, filename) {
     // "Cannot redefine property: __esModule". Define it configurable (so the module's own
     // later re-define can't clash) and fall back to assignment if the property is locked.
     "try{Object.defineProperty(__oc_exports,'__esModule',{value:true,configurable:true});}catch(_e){try{__oc_exports.__esModule=true;}catch(__e){}}" +
+    "if(globalThis.__ocMarkEsm)globalThis.__ocMarkEsm(__oc_exports);" +
     // Export getters first (local live bindings + lazy re-export getters, both visible to
     // circular importers before this module's body runs), then the import requires.
     exportGetters.join("") +
@@ -965,6 +968,7 @@ export function transpileEsmLive(source, filename) {
   const head =
     helpers(fileUrl, metaPath) +
     "try{Object.defineProperty(__oc_exports,'__esModule',{value:true,configurable:true});}catch(_e){try{__oc_exports.__esModule=true;}catch(__e){}}" +
+    "if(globalThis.__ocMarkEsm)globalThis.__ocMarkEsm(__oc_exports);" +
     "const __oc_live=Object.create(null);" +
     reexportEarly.join("") +
     prelude.join("") +
