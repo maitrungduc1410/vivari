@@ -2,6 +2,14 @@
 
 From 1.1.0 on, entries are generated from [changesets](https://github.com/changesets/changesets). `@vivari/core` and `@vivari/react` are released together under the same version.
 
+## 1.13.4
+
+### Patch Changes
+
+- [#98](https://github.com/maitrungduc1410/vivari/pull/98) [`c291fbc`](https://github.com/maitrungduc1410/vivari/commit/c291fbc92dfcd14705e8fa47290b2d7603a7f2f0) Thanks [@atinux](https://github.com/atinux)! - A module namespace, from `import * as ns` or `import()`, has no `__esModule` and its `Symbol.toStringTag` is "Module", as in Node: it was the module's exports object, which carries the flag for CommonJS interop. vite-node reads `__esModule` on a namespace's `default` and then uses that object in place of the module, so with zod 4, whose default export is its `z` namespace, `import { z } from 'zod'` was undefined and every Nuxt page that used zod on the server answered 500. `require()` of an ES module still carries the flag, as Node's `require(esm)` does.
+
+- [#99](https://github.com/maitrungduc1410/vivari/pull/99) [`79a6014`](https://github.com/maitrungduc1410/vivari/commit/79a60148a43c2a84cf56b3eb4b207922a71ac548) Thanks [@atinux](https://github.com/atinux)! - A preview's POST reaches the guest server with the `Origin` a browser would send it. The browser adds `Origin` to a fetch after the Service Worker, so the guest got none, and a form navigation's carried the page's origin, not the guest's (`127.0.0.1:<port>`): servers that check it refused every form and action from their own page, as `@nuxthub/functions` did ("Cross-site requests to server functions are forbidden"). A request from the preview's own pages now carries the guest's own origin; one from another site keeps that site's.
+
 ## 1.13.3
 
 ### Patch Changes
