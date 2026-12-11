@@ -1405,6 +1405,15 @@ let embedderDepCacheManifest: string | null = null;
 // flush/close on the FS worker's thread: one journal append per body plus one flush per
 // drain (BootOptions.mirrorLane).
 let mirrorLane = false;
+// Project roots whose persisted subtrees the FS worker leaves on OPFS at boot
+// (BootOptions.deferRestoreRoots). The studio defers every project it knows about and
+// hydrates one when the user opens it (vv-restore-roots), so a tab carries the
+// projects it actually opened instead of every project on the origin.
+let deferredRestoreRoots: string[] = [];
+// Leave package-manager cache FILE bodies on OPFS at boot too
+// (BootOptions.deferCacheFiles): the FS worker replays one when a syscall reads it, so
+// a tab carries only the cache entries its own installs touched.
+let deferCacheFiles = false;
 
 // A bound port isn't the same as a *serving* one: Vite 8 (rolldown) binds :port
 // a few times during startup (bind → close → rebind), so the first `listen`
@@ -1472,7 +1481,11 @@ function queryVfsMem(timeoutMs = 2000) {
   return new Promise((resolve) => {
     const id = memReqSeq++;
     const done = (data) =>
-      resolve(data ? { bytes: data.bytes, files: data.files, logical: data.logical } : null);
+      resolve(
+        data
+          ? { bytes: data.bytes, files: data.files, logical: data.logical, deferred: data.deferred }
+          : null,
+      );
     memPending.set(id, done);
     setTimeout(() => {
       if (memPending.delete(id)) resolve(null);
@@ -1554,6 +1567,11 @@ async function boot() {
   // BootOptions.mirrorLane: the same pre-restore channel, because a crashed journal is
   // replayed before the VFS restore reads any file.
   if (mirrorLane) fsWorker.postMessage({ type: "fs-mirror-lane" });
+  // ...and the subtrees it must leave on OPFS until the embedder asks for one (see
+  // vv-restore-roots). Sent synchronously here, before the wasm boot: the FS worker
+  // keeps this one out of its message queue precisely because it has to be known
+  // before the restore starts.
+  fsWorker.postMessage({ type: "fs-defer-roots", roots: deferredRestoreRoots, cacheFiles: deferCacheFiles });
   let onKernelFsMessage = () => {};
   let fsFailed = (_err) => {};
   const fsReady = new Promise((resolve, reject) => {
@@ -2769,6 +2787,14 @@ self.onmessage = async (event) => {
     embedderDepCacheManifest = typeof m.depCacheManifest === "string" && m.depCacheManifest ? m.depCacheManifest : null;
     // BootOptions.mirrorLane: persist file bodies through the journal worker.
     mirrorLane = m.mirrorLane === true;
+    // BootOptions.deferRestoreRoots: project roots whose persisted files stay on OPFS
+    // until the embedder hydrates one (vv-restore-roots).
+    deferredRestoreRoots = Array.isArray(m.deferRestoreRoots)
+      ? m.deferRestoreRoots.filter((r: unknown) => typeof r === "string" && r)
+      : [];
+    // BootOptions.deferCacheFiles: package-manager cache bodies are replayed on first
+    // read instead of at boot.
+    deferCacheFiles = m.deferCacheFiles === true;
     // `error` (not just `log`) so the SDK's boot() has something to reject on —
     // otherwise a kernel that dies here never posts `ready` and the caller waits
     // out its whole timeout with no idea why.
@@ -3096,6 +3122,25 @@ self.onmessage = async (event) => {
     if (m.reqId != null) post("vv-reply", { reqId: m.reqId, ok: true });
     return;
   }
+  // Materialize the OPFS subtrees a project owns, after the embedder deferred them at
+  // boot (BootOptions.deferRestoreRoots). The FS worker holds the manifest entries and
+  // replays only the requested roots into the VFS, so the reply means those files are
+  // readable — the caller needs no separate wait.
+  if (m.type === "vv-restore-roots") {
+    const roots = Array.isArray(m.roots)
+      ? m.roots.filter((r: unknown) => typeof r === "string" && r)
+      : [];
+    (async () => {
+      try {
+        const count = kernelFsRef ? await kernelFsRef.fs.restoreRoots(roots) : 0;
+        post("vv-reply", { reqId: m.reqId, ok: true, count });
+      } catch (err) {
+        post("vv-reply", { reqId: m.reqId, ok: false, error: errMsg(err) });
+      }
+    })();
+    return;
+  }
+
   // Ensure a reopened project's node_modules is present. It's no longer mirrored
   // file-by-file (fs-worker shouldPersist), so on reopen it's restored from the
   // dependency-cache snapshot (one blob) instead — no re-install. No-op if deps

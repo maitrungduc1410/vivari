@@ -15,12 +15,16 @@
 // Origin Private File System so a project survives reload. OPFS sync access
 // handles are only available inside a Worker — this one — which is exactly why
 // the adapter lives here. On boot we restore the manifest into the VFS BEFORE
-// serving any syscall; afterwards FsServer forwards mutations to the adapter. With
-// BootOptions.mirrorLane the file BODIES go to a third worker (mirror-worker.js ->
-// kernel-host/mirror-lane.js) that journals them and rebuilds the per-path OPFS files off
-// this thread; the manifest and its multi-tab merge stay in this worker's adapter, which
-// is why the index is only written after the lane confirms a flush (a manifest must never
-// name a body that is still journal-only).
+// serving any syscall, but scoped: what the embedder defers (project roots, and
+// optionally the package-manager cache bodies) stays on OPFS and is replayed on
+// first use — see restore(), and kernel-host/deferred-hydration.js for the gate in
+// front of FsServer. Afterwards FsServer
+// forwards mutations to the adapter. With BootOptions.mirrorLane the file BODIES
+// go to a third worker (mirror-worker.js -> kernel-host/mirror-lane.js) that
+// journals them and rebuilds the per-path OPFS files off this thread; the manifest
+// and its multi-tab merge stay in this worker's adapter, which is why the index is
+// only written after the lane confirms a flush (a manifest must never name a body
+// that is still journal-only).
 
 import initKernel, { VirtualFileSystem } from "../../../vfs/pkg/vivari_vfs.js";
 import { FsServer } from "../../../kernel-host/fs-server.js";
@@ -28,6 +32,8 @@ import { createOpfsPersistence } from "../../../kernel-host/opfs-persistence.js"
 import { createMirrorLaneClient } from "../../../kernel-host/mirror-lane-client.js";
 import { discardJournalIfUnlocked } from "../../../kernel-host/mirror-lane.js";
 import { createDepCache, snapshotTreeOp, restoreTreeOp } from "../../../kernel-host/dep-cache.js";
+import { buildAccess } from "../../../kernel-host/vfs-access.js";
+import { installDeferredHydration } from "../../../kernel-host/deferred-hydration.js";
 
 const post = (type, extra, transfer) =>
   self.postMessage({ type, ...extra }, transfer && transfer.length ? transfer : undefined);
@@ -59,6 +65,15 @@ let depCacheOn = true; // BootOptions.depCache: false leaves vv-depcache/ uncrea
 // Persist file bodies through the journal worker (BootOptions.mirrorLane) instead of a
 // per-file open/truncate/write/flush/close on this worker's thread.
 let mirrorLane = false;
+// Subtrees to leave on OPFS at boot (BootOptions.deferRestoreRoots): their manifest
+// entries are read but not replayed into the VFS until a hydrate request asks for
+// them (the studio asks when the user opens that project). null = nothing deferred.
+let deferRestoreRoots = null;
+// Leave package-manager cache FILE bodies on OPFS too (BootOptions.deferCacheFiles).
+// Directories are still replayed — an inode is free and a cache directory must list
+// and stat normally — so each body is replayed the first time a syscall reads it
+// (see installDeferredHydration).
+let deferCacheFiles = false;
 const queue = []; // messages that arrive before the VFS finishes booting
 
 // Apply the current compression gate to the VFS. Guarded so an older wasm build
@@ -125,6 +140,35 @@ function handle(msg) {
     case "fs-host-watch-remove":
       server.removeHostWatch(msg.id);
       break;
+    // Materialize the subtrees the boot pass deferred for one project the user just
+    // opened. The caller awaits this reply before it reads the project, and the paths
+    // involved are exactly the ones this tab did not have in the VFS at all, so the
+    // replay cannot race anything it was already using.
+    case "fs-restore-roots":
+      (async () => {
+        try {
+          let announced = false;
+          const count =
+            server && server.persistence
+              ? await server.persistence.hydrate(msg.roots || [], (done, total) => {
+                  if (total < 400) return; // small project: restore is instant, stay quiet
+                  if (!announced) {
+                    post("log", {
+                      line: `  [opfs] restoring project files (${total} entries)…`,
+                      cls: "muted",
+                    });
+                    announced = true;
+                  } else if (done && done < total) {
+                    post("log", { line: `  [opfs] restoring… ${done}/${total}`, cls: "muted" });
+                  }
+                })
+              : 0;
+          post("fs-restore-roots-ok", { id: msg.id, count });
+        } catch (err) {
+          post("fs-restore-roots-err", { id: msg.id, error: String(err?.message || err) });
+        }
+      })();
+      break;
     case "fs-mem": {
       // Diagnostic: report the VFS's in-RAM content footprint (see the studio's
       // memory readout). Guarded so an older wasm build without mem_bytes/
@@ -135,7 +179,10 @@ function handle(msg) {
       // Logical (uncompressed) footprint, so the readout can show the ratio.
       const logical =
         vfs && typeof vfs.logical_mem_bytes === "function" ? vfs.logical_mem_bytes() : -1;
-      post("fs-mem", { id: msg.id, bytes, files, logical });
+      // How many indexed paths (project subtrees + cache bodies) this tab leaves on
+      // OPFS instead of in the VFS: the memory readout and the smokes read it.
+      const deferred = server && server.persistence ? server.persistence.deferredCount() : -1;
+      post("fs-mem", { id: msg.id, bytes, files, logical, deferred });
       break;
     }
     case "fs-set-compression":
@@ -248,88 +295,26 @@ self.onmessage = (event) => {
     mirrorLane = d.on !== false;
     return;
   }
+  // Which subtrees to leave on OPFS at boot. Like the compression gate this must be
+  // known BEFORE the restore below runs, so it is queued in its own channel instead
+  // of waiting in `queue` for the VFS to exist.
+  if (d && d.type === "fs-defer-roots") {
+    // Normalised once, here: the predicate below is a prefix match, so "/a/" and "/a"
+    // must mean the same project — with the slash kept, "/a/" would match nothing and
+    // silently defer nothing. A root that is not a project directory simply matches
+    // nothing either, which restores it at boot: the safe direction.
+    deferRestoreRoots = Array.isArray(d.roots)
+      ? d.roots
+          .map((r) => String(r))
+          .map((r) => (r.length > 1 ? r.replace(/\/+$/, "") : r))
+          .filter(Boolean)
+      : [];
+    deferCacheFiles = d.cacheFiles === true;
+    return;
+  }
   if (server) handle(d);
   else queue.push(d);
 };
-
-// A small vfs-bound facade the OPFS adapter uses to read current state and to
-// replay a restore. Keeps the adapter free of any wasm-VFS dependency.
-function buildAccess(vfs) {
-  return {
-    // Current truth for one path (following nothing: lstat, so symlinks report
-    // as symlinks). Returns null if the path is gone.
-    read(path) {
-      let m;
-      try {
-        m = JSON.parse(vfs.lstat(path));
-      } catch {
-        return null;
-      }
-      if (m.kind === "dir") return { kind: "dir", mode: m.mode };
-      if (m.kind === "symlink") return { kind: "symlink", mode: m.mode, target: vfs.readlink(path) };
-      return { kind: "file", mode: m.mode, bytes: vfs.read_file(path) };
-    },
-    // Every path under `path` (inclusive), used to re-mirror a renamed subtree.
-    walk(path) {
-      const out = [];
-      const rec = (p) => {
-        let m;
-        try {
-          m = JSON.parse(vfs.lstat(p));
-        } catch {
-          return;
-        }
-        out.push(p);
-        if (m.kind === "dir") {
-          let kids = [];
-          try {
-            kids = vfs.readdir(p);
-          } catch {
-            /* not a dir anymore */
-          }
-          for (const k of kids) rec(p === "/" ? "/" + k : p + "/" + k);
-        }
-      };
-      rec(path);
-      return out;
-    },
-    mkdirp(path) {
-      try {
-        vfs.mkdir(path, true);
-      } catch {
-        /* exists */
-      }
-    },
-    writeFile(path, bytes) {
-      try {
-        vfs.write_file(path, bytes);
-      } catch {
-        /* parent missing / restore race — skip */
-      }
-    },
-    symlink(target, path) {
-      try {
-        vfs.symlink(target, path);
-      } catch {
-        /* exists */
-      }
-    },
-    // Re-apply a mode the OPFS manifest recorded. Recreating a file through
-    // write_file gives it the create-time default (0o644), so a mode the user
-    // changed was dropped on reload — a `chmod +x` script came back
-    // non-executable and the next access(X_OK) threw EACCES while stat() said
-    // 0o644. Nothing read the field, so it went unnoticed until access() began
-    // enforcing a real execute bit. Symlinks are skipped by the caller: chmod(2)
-    // on a link is a no-op, and following it would retarget the change.
-    chmod(path, mode) {
-      try {
-        vfs.set_mode(path, mode, false);
-      } catch {
-        /* gone, or a VFS build without set_mode */
-      }
-    },
-  };
-}
 
 // System/volatile dirs we never persist: coreutils are re-installed each boot,
 // and /tmp, /proc, /dev are ephemeral by definition. Everything else (your
@@ -524,22 +509,39 @@ async function createOpfsDepStorage() {
       // "stall" is real work, not a hang. Only chatter when there's a lot to do.
       const t0 = Date.now();
       let announced = false;
-      const n = await persistence.restore((done, total) => {
-        // Structured progress for the host UI (relayed by the kernel worker as
-        // `boot-progress`). Always emitted — even for small projects — so a
-        // progress bar can fill and settle instead of never appearing.
-        post("boot-progress", { phase: "restore", done, total });
-        if (total < 400) return; // small project: restore is instant, stay quiet
-        if (!announced) {
-          post("log", { line: `  [opfs] restoring saved project (${total} entries)…`, cls: "muted" });
-          announced = true;
-        } else if (done && done < total) {
-          post("log", { line: `  [opfs] restoring… ${done}/${total}`, cls: "muted" });
-        }
-      });
-      if (n > 0)
+      // The embedder names the subtrees it would rather pay for on demand (the
+      // studio: every project it knows about), and optionally the package-manager
+      // caches, for which only the FILE bodies are deferred — a cache directory is
+      // replayed in full so listing and stat-ing it behave.
+      const roots = deferRestoreRoots || [];
+      const isDeferred =
+        roots.length || deferCacheFiles
+          ? (p, entry) =>
+              (roots.length > 0 && roots.some((r) => p === r || p.startsWith(r + "/"))) ||
+              (deferCacheFiles && entry.k === "file" && isPmCachePath(p))
+          : undefined;
+      const { restored, deferred } = await persistence.restore(
+        (done, total) => {
+          // Structured progress for the host UI (relayed by the kernel worker as
+          // `boot-progress`). Always emitted — even for small projects — so a
+          // progress bar can fill and settle instead of never appearing.
+          post("boot-progress", { phase: "restore", done, total });
+          if (total < 400) return; // small project: restore is instant, stay quiet
+          if (!announced) {
+            post("log", { line: `  [opfs] restoring saved project (${total} entries)…`, cls: "muted" });
+            announced = true;
+          } else if (done && done < total) {
+            post("log", { line: `  [opfs] restoring… ${done}/${total}`, cls: "muted" });
+          }
+        },
+        isDeferred ? { isDeferred } : {},
+      );
+      if (restored > 0 || deferred > 0)
         post("log", {
-          line: `  [opfs] restored ${n} entries from a previous session (${Date.now() - t0}ms)`,
+          line:
+            `  [opfs] restored ${restored} entries from a previous session` +
+            (deferred ? ` (${deferred} deferred until first use)` : "") +
+            ` (${Date.now() - t0}ms)`,
           cls: "muted",
         });
     }
@@ -563,6 +565,7 @@ async function createOpfsDepStorage() {
   }
 
   server = new FsServer(vfs, persistence);
+  installDeferredHydration(server, persistence);
   // Tell the kernel when a fetched response body has been fully read, so it can
   // drop its reference and reclaim the scratch file. These bodies live in Wasm
   // memory that never shrinks, so holding them past their single read is a direct

@@ -119,6 +119,28 @@ export interface BootOptions {
    */
   mirrorLane?: boolean;
   /**
+   * Project roots whose persisted files are NOT restored at boot. Anything under one
+   * of these stays in the OPFS mirror (and in its index) but is left out of this
+   * tab's VFS until the app asks for it with `bridge.restoreRoots([root])`, which
+   * resolves with the number of entries replayed once they are readable. Use it when the origin holds many projects: a tab
+   * then pays RAM and boot time only for the projects it opens, instead of every
+   * project it *could* open. Paths outside the list restore exactly as before, and a
+   * deferred path that is later written is mirrored like any other. A root is an
+   * absolute VFS path and names a project directory; a trailing slash is ignored.
+   */
+  deferRestoreRoots?: readonly string[];
+  /**
+   * Leave package-manager cache bodies on OPFS at boot as well, and replay each one
+   * the first time a syscall reads it. The caches are shared by every project on the
+   * origin, so without this a tab carries the cache entries of projects it never
+   * opens; with it, an install pays only for the tarballs it actually reads. The
+   * cache's directories are still restored (so listing and stat-ing a cache directory
+   * behave), and a deferred file is replayed exactly once, on demand — no hydrate call
+   * is needed. Deleting one never replays it, and existence is answered from the
+   * mirror's index.
+   */
+  deferCacheFiles?: boolean;
+  /**
    * The preview Service Worker. It must be served **same-origin** at a scope that
    * covers the URLs you want proxied into the VM (default scope `/`). Pass a URL
    * string to override the default (`"/sw.js"`), or `false` to skip registration
