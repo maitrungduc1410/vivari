@@ -1401,6 +1401,10 @@ let localhostSubdomains: "vm" | "host" = "vm";
 // An embedder's dep-cache manifest (BootOptions.depCacheManifest), an absolute URL
 // the SDK resolved against the page. Consulted before the built-in one.
 let embedderDepCacheManifest: string | null = null;
+// Persist file bodies through a journal worker instead of per-file open/truncate/write/
+// flush/close on the FS worker's thread: one journal append per body plus one flush per
+// drain (BootOptions.mirrorLane).
+let mirrorLane = false;
 
 // A bound port isn't the same as a *serving* one: Vite 8 (rolldown) binds :port
 // a few times during startup (bind → close → rebind), so the first `listen`
@@ -1547,6 +1551,9 @@ async function boot() {
   fsWorker.postMessage({ type: "fs-set-compression", on: vfsCompression });
   // Sent as early, for the same reason: the FS worker opens vv-depcache/ during its boot.
   fsWorker.postMessage({ type: "fs-set-depcache", on: depCacheOn });
+  // BootOptions.mirrorLane: the same pre-restore channel, because a crashed journal is
+  // replayed before the VFS restore reads any file.
+  if (mirrorLane) fsWorker.postMessage({ type: "fs-mirror-lane" });
   let onKernelFsMessage = () => {};
   let fsFailed = (_err) => {};
   const fsReady = new Promise((resolve, reject) => {
@@ -2760,6 +2767,8 @@ self.onmessage = async (event) => {
     embedderCommands = m.commands && typeof m.commands === "object" ? m.commands : null;
     localhostSubdomains = m.localhostSubdomains === "host" ? "host" : "vm";
     embedderDepCacheManifest = typeof m.depCacheManifest === "string" && m.depCacheManifest ? m.depCacheManifest : null;
+    // BootOptions.mirrorLane: persist file bodies through the journal worker.
+    mirrorLane = m.mirrorLane === true;
     // `error` (not just `log`) so the SDK's boot() has something to reject on —
     // otherwise a kernel that dies here never posts `ready` and the caller waits
     // out its whole timeout with no idea why.
