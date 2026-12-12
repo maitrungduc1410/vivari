@@ -36,3 +36,9 @@ returns bytes, still synchronous
 ## Portability
 
 Projects can leave the browser and come back, all client-side: **export** a project as a `.zip`, **import** a local folder, **import a public GitHub repo or npm package** (fetched directly via CORS), and **share** a project as a self-contained compressed link.
+
+### Check a project link before sharing it
+
+In the Studio command palette (`Ctrl+Shift+P` or `⌘⇧P`), run **Share Project (copy link)**. The link contains a compressed copy of the project files and leaves out `node_modules` and `.git`. Remove any credentials or private configuration from the project before copying the link.
+
+Open the copied Studio link in a fresh Chrome profile and confirm that the project opens. A [temporary Cloudbrowser Chrome session](https://cloudbrowser.tv/browser-in-browser) also works for this check without setting up a profile on your machine. Then use **Run Project** to start its dev server and check for the expected page or response. **Open in new tab** in the preview panel opens the dev server running in your current Studio session. Send the Studio project link when the recipient needs to start their own copy.
