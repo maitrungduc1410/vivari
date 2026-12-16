@@ -478,7 +478,7 @@ function MarkdownCell({ cell, onEdit }: { cell: Cell; onEdit: () => void }) {
   const html = useMemo(() => renderMarkdown(cell.source), [cell.source]);
   return (
     <div
-      className="vv-md prose-sm max-w-none cursor-text overflow-x-auto rounded px-1 py-0.5 text-sm hover:bg-muted/30"
+      className={cn("vv-md prose-sm max-w-none cursor-text overflow-x-auto rounded px-1 py-0.5 text-sm hover:bg-muted/30", "[contain:layout_paint]")}
       onDoubleClick={onEdit}
       title="Double-click to edit"
       // Contained on the same terms as an output, and for the same reason: a
@@ -487,7 +487,7 @@ function MarkdownCell({ cell, onEdit }: { cell: Cell; onEdit: () => void }) {
       // this today — renderMarkdown escapes its input before any rule runs, so this
       // string contains only markup this studio generated (render.js) — and the
       // containment is here so that stops being the load-bearing fact.
-      style={{ contain: "layout paint" }}
+
       dangerouslySetInnerHTML={{ __html: html || '<span class="text-muted-foreground">Empty markdown cell — double-click to edit</span>' }}
     />
   );
@@ -575,10 +575,10 @@ function DataView({ data }: { data: Record<string, unknown> }) {
     const cls = picked.kind === "markdown" ? "vv-md prose-sm my-1 max-w-none" : "vv-nb-html my-1";
     return (
       <div
-        className={`${cls} overflow-x-auto text-sm`}
+        className={cn(`${cls} overflow-x-auto text-sm`, "[contain:layout_paint]")}
         // Paired with the containment above: clipping content the user cannot then
         // scroll to would be this feature's own silent-blank-output bug, one layer out.
-        style={{ contain: "layout paint" }}
+
         dangerouslySetInnerHTML={{ __html: picked.html }}
       />
     );

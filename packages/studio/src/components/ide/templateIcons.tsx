@@ -1,3 +1,4 @@
+import { cn } from "./../../lib/utils";
 // Brand-approximate icons for the "Start from template" picker.
 //
 // Hand-rolled inline SVGs (no icon-set dependency) keyed by a string `icon` slug
@@ -44,7 +45,7 @@ type IconProps = { className?: string };
 // mascot undistorted inside the picker's square (size-7 / size-5) icon box.
 function ImgIcon(src: string, alt: string) {
   return function BrandImgIcon({ className }: IconProps) {
-    return <img src={src} alt={alt} aria-hidden className={className} style={{ objectFit: "contain" }} />;
+    return <img src={src} alt={alt} aria-hidden className={cn(className, "object-contain")}  />;
   };
 }
 
