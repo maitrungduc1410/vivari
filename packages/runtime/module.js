@@ -659,7 +659,7 @@ export function createModuleSystem({ fs, path, builtins, process, globals, nodeM
     let isEsm = false;
     let esmSource = null; // pre-transpile ESM source, kept for the live-binding fallback
     if (path.extname(filename) !== ".cjs") {
-      const esm = transpileEsm(source, filename);
+      const esm = transpileEsm(source, filename, { lateBindingGuard: true });
       if (esm != null) {
         esmSource = source;
         source = esm;
@@ -780,9 +780,18 @@ export function createModuleSystem({ fs, path, builtins, process, globals, nodeM
     // re-running only re-defines the (configurable) export getters + re-runs cached
     // requires — no double body side effects. astro's runtime needs this (Fragment,
     // apiContextRoutesSymbol, AstroConfigSchema, globalContentLayer, telemetry, …).
+    //
+    // The same retry covers a snapshot that read `undefined` from a module that does
+    // export the name (transpileEsm's lateBindingGuard). An async wrapper reports that
+    // guard as a rejection, so it is thrown again here, where the retry can see it.
     const runEsm = () => {
       try {
-        return wrapper.call(module.exports, module.exports, require, module);
+        const ret = wrapper.call(module.exports, module.exports, require, module);
+        if (isAsync && module.lateBinding) {
+          ret.catch(() => {});
+          throw new ReferenceError("an imported binding is not defined yet");
+        }
+        return ret;
       } catch (e) {
         if (
           esmSource != null &&

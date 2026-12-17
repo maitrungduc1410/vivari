@@ -20,8 +20,10 @@
 
 import { transpileEsm, transpileEsmLive } from "../packages/runtime/esm.js";
 import urlFactory from "../packages/runtime/node/internal/url.js";
-import { fromFileUrl } from "../packages/runtime/module.js";
+import { createModuleSystem, fromFileUrl } from "../packages/runtime/module.js";
 import { pathToScriptUrl, scriptUrlToPath } from "../packages/runtime/file-url.js";
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -209,6 +211,65 @@ console.log("\n== [esm] live-binding fallback recovers a circular singleton ==")
   check("module recovers (no throw) via the with-live-binding variant", !threw);
   if (threw) console.log("       threw: " + threw);
   check("the lazily-read singleton resolves to the source Symbol", result === Symbol.for("spike:live"));
+}
+
+// ── 4b. an export assigned after the importer linked ─────────────────────────
+// rolldown emits lazily initialised chunks: `var E, init = () => { E = … };
+// export { E as isSymbol, init }`, and the importer calls init() in its own body. The
+// eager `const isSymbol = m.isSymbol` snapshot reads `undefined` and keeps it, and no
+// ReferenceError ever fires, so `[…].filter(isSymbol)` dies with "undefined is not a
+// function". With lateBindingGuard the prelude throws instead, and module.js's retry
+// compiles the importer with live bindings. This runs the shipped loader over host fs.
+console.log("\n== [esm] export assigned after link → guard + live-binding retry ==");
+{
+  const cases = {
+    "named export set by init()": {
+      "dep.mjs": `var E, init = () => { E = (e) => typeof e === "symbol"; };\nexport { E as isSymbol, init };\n`,
+      "entry.mjs": `import { isSymbol, init } from './dep.mjs';\ninit();\nexport const result = [Symbol.iterator, 1].filter(isSymbol).length;\n`,
+      expected: 1,
+    },
+    "default export reassigned later": {
+      "dep.mjs": `let value;\nexport { value as default };\nexport const set = () => { value = "late"; };\n`,
+      "entry.mjs": `import value, { set } from './dep.mjs';\nset();\nexport const result = value;\n`,
+      expected: "late",
+    },
+    "importer with top-level await": {
+      "dep.mjs": `var E, init = () => { E = () => "late"; };\nexport { E as read, init };\n`,
+      "entry.mjs": `import { read, init } from './dep.mjs';\ninit();\nawait 0;\nexport const result = read();\n`,
+      expected: "late",
+    },
+    "binding already defined at link time": {
+      "dep.mjs": `export const ready = 1;\n`,
+      "entry.mjs": `import { ready } from './dep.mjs';\nexport const result = ready;\n`,
+      expected: 1,
+    },
+  };
+  for (const [label, { expected, ...files }] of Object.entries(cases)) {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "vv-late-binding-")));
+    let result, threw = "";
+    try {
+      for (const [name, source] of Object.entries(files)) fs.writeFileSync(path.join(root, name), source);
+      const sys = createModuleSystem({
+        fs,
+        path,
+        builtins: {},
+        process,
+        nodeModules: { has: () => false, require: () => ({}), internalBinding: () => ({}) },
+      });
+      const entry = sys.makeRequire(root)(path.join(root, "entry.mjs"));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      result = entry.result;
+    } catch (e) {
+      threw = e.message;
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+    check(`${label}: the importer reads ${JSON.stringify(expected)}`, !threw && result === expected);
+    if (threw) console.log("       threw: " + threw);
+  }
+  const importer = `import { ready } from './dep.mjs';\nexport const result = ready;\n`;
+  check("the guard is in the prelude when the caller asks for it", /lateBinding/.test(transpileEsm(importer, "/entry.mjs", { lateBindingGuard: true })));
+  check("no guard unless the caller asks for it", !/lateBinding/.test(transpileEsm(importer, "/entry.mjs")));
 }
 
 // ── 5. dynamic import() of a CJS target yields an ESM namespace with `default` ─
