@@ -237,8 +237,8 @@ const EXPECT = {
       // The template teaches that these are refused rather than silently ignored,
       // so the spike checks they really are — this is the assertion that fails if
       // minify ever starts quietly no-op'ing.
-      "minify/splitting/sourcemap are all refused": (t) =>
-        (t.match(/: refused here, deliberately/g) || []).length === 3,
+      "minify/bytecode/drop are all refused": (t) =>
+        ["minify", "bytecode", "drop"].every((o) => t.includes(o + ": refused here, deliberately")),
       "the emitted bundle ran": /parts: 3, units: 53/,
     },
   },

@@ -2835,10 +2835,11 @@ console.log("\\n── options this bundler refuses ─────────�
 // in a way nothing tells you about. Real Bun implements all three, so this same
 // script prints the other line there — which is the point: the script tells you
 // which runtime you are on instead of guessing. Need them here? esbuild-wasm,
-// rolldown and rspack all install and run in Vivari.
-for (const option of ["minify", "splitting", "sourcemap"] as const) {
+// rolldown and rspack all install and run in Vivari. (sourcemap and single-entry
+// splitting used to be on this list; both work now.)
+for (const [option, value] of [["minify", true], ["bytecode", true], ["drop", ["console"]]] as const) {
   try {
-    await build({ entrypoints: ["./src/index.ts"], outdir: "./dist-x", [option]: true });
+    await build({ entrypoints: ["./src/index.ts"], outdir: "./dist-x", [option]: value });
     console.log("  " + option + ": implemented by this runtime");
   } catch {
     console.log("  " + option + ": refused here, deliberately — not silently ignored");

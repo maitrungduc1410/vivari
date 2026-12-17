@@ -219,17 +219,34 @@ function runHost([bin, pre], script) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vv-sh-"));
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "vv-home-"));
   seedDir(dir);
-  const r = spawnSync(bin, [...pre, script], {
-    cwd: dir,
-    env: { HOME: home, PATH: `${HOST_NODE_DIR}:/usr/bin:/bin`, FOO: "bar" },
-    encoding: "utf8",
-    timeout: 15000,
-  });
+  // stdout and stderr go to FILES, not to spawnSync's pipes. libuv makes those pipes
+  // with socketpair(), and on Linux `> /dev/stderr` reopens /proc/self/fd/2, which
+  // fails with ENXIO for a socket. macOS dups the fd instead, so the case passed
+  // locally and both oracles failed on the CI runner. A file is what a shell's stderr
+  // is when you redirect it, so the oracles see the ordinary case.
+  const io = fs.mkdtempSync(path.join(os.tmpdir(), "vv-io-"));
+  const outFd = fs.openSync(path.join(io, "out"), "w");
+  const errFd = fs.openSync(path.join(io, "err"), "w");
+  let r;
+  try {
+    r = spawnSync(bin, [...pre, script], {
+      cwd: dir,
+      env: { HOME: home, PATH: `${HOST_NODE_DIR}:/usr/bin:/bin`, FOO: "bar" },
+      stdio: ["ignore", outFd, errFd],
+      timeout: 15000,
+    });
+  } finally {
+    fs.closeSync(outFd);
+    fs.closeSync(errFd);
+  }
+  const stdout = fs.readFileSync(path.join(io, "out"), "utf8");
+  const stderr = fs.readFileSync(path.join(io, "err"), "utf8");
   // macOS puts the scratch dir under /var but pwd reports /private/var.
   const real = fs.realpathSync(dir);
-  const out = { code: r.status, stdout: scrub(scrub(r.stdout, real, home), dir, home), stderr: scrub(scrub(r.stderr, real, home), dir, home) };
+  const out = { code: r.status, stdout: scrub(scrub(stdout, real, home), dir, home), stderr: scrub(scrub(stderr, real, home), dir, home) };
   fs.rmSync(dir, { recursive: true, force: true });
   fs.rmSync(home, { recursive: true, force: true });
+  fs.rmSync(io, { recursive: true, force: true });
   return out;
 }
 

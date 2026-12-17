@@ -59,8 +59,8 @@
 // Bun.build — a REAL dependency-graph bundler (multi-file, npm deps, JSON, TS/JSX,
 // ESM+CJS mixed, cycles) written against the loader's own resolver so no bundler
 // need be installed, returning Bun's {success, outputs: BuildArtifact[], logs} with
-// entrypoints/outdir/target/format/external/define/naming/root honoured and
-// minify/splitting/sourcemap refused OUT LOUD; its OUTPUT BYTES ARE NOT IDENTICAL
+// entrypoints/outdir/target/format/external/define/naming/root/sourcemap honoured
+// and minify/bytecode/multi-entry splitting refused OUT LOUD; its OUTPUT BYTES ARE NOT IDENTICAL
 // to real Bun's (no tree shaking, no minifier, CJS-shaped wrappers) — assert on
 // behaviour, never on bytes — and Bun.plugin, both build-time (async) and runtime
 // (sync onResolve/onLoad wired into module.js) — see bun-build.js,
