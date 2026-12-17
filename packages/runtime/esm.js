@@ -588,8 +588,16 @@ export function rewriteDynamicImportToGlobal(body) {
 /**
  * Transpile ESM source to our CJS. Returns the rewritten source, or null if the
  * file has no module syntax at all (pure CJS — load it unchanged).
+ *
+ * `lateBindingGuard` is for a caller that can retry with transpileEsmLive (module.js).
+ * An eager snapshot can read `undefined` from a module that does export the name:
+ * rolldown emits `var E, init = () => { E = … }; export { E as isSymbol, init }`, and
+ * the importer calls init() in its own body. Node reads the binding live; the snapshot
+ * stays `undefined` forever, and nothing throws until `undefined` is called. With the
+ * guard, the prelude sets `__oc_module.lateBinding` and throws a ReferenceError
+ * instead, before the body runs.
  */
-export function transpileEsm(source, filename) {
+export function transpileEsm(source, filename, { lateBindingGuard = false } = {}) {
   let parsed;
   try {
     parsed = parse(source, filename || "module");
@@ -622,6 +630,7 @@ export function transpileEsm(source, filename) {
   // before initialization". A lazy re-export defers the read until after the cycle.
   const namedImports = new Map(); // local -> { m, imported }
   const deferredNamedConsts = []; // { local, m, imported } — emitted only if used in body
+  const lateBindings = []; // source of a test per snapshot: read `undefined`, yet the module has the name
   let tmp = 0;
   const uniq = () => "__oc_m" + tmp++;
 
@@ -685,7 +694,10 @@ export function transpileEsm(source, filename) {
       } else {
         const m = uniq();
         prelude.push("const " + m + "=__oc_require(" + JSON.stringify(spec) + ");");
-        if (c.default) prelude.push("const " + c.default + "=__oc_def(" + m + ");");
+        if (c.default) {
+          prelude.push("const " + c.default + "=__oc_def(" + m + ");");
+          lateBindings.push("(" + c.default + "===void 0&&'default' in Object(" + m + "))");
+        }
         if (c.namespace) prelude.push("const " + c.namespace + "=__oc_ns(" + m + ");");
         for (const { imported, local } of c.named) {
           // Defer: we only need the eager `const local = m.imported` snapshot if the
@@ -741,8 +753,15 @@ export function transpileEsm(source, filename) {
     for (const nc of deferredNamedConsts) {
       if (usedInBody(nc.local)) {
         prelude.push("const " + nc.local + "=" + nc.m + "[" + JSON.stringify(nc.imported) + "];");
+        lateBindings.push("(" + nc.local + "===void 0&&" + JSON.stringify(nc.imported) + " in Object(" + nc.m + "))");
       }
     }
+  }
+  if (lateBindingGuard && lateBindings.length) {
+    prelude.push(
+      "if(" + lateBindings.join("||") + "){__oc_module.lateBinding=true;" +
+      "throw new ReferenceError(\"an imported binding is not defined yet\");}"
+    );
   }
 
   // local exports -> getters, with two special cases the plain getter loop misses:
