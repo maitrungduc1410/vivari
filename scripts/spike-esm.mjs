@@ -243,6 +243,13 @@ console.log("\n== [esm] export assigned after link → guard + live-binding retr
       "entry.mjs": `import { ready } from './dep.mjs';\nexport const result = ready;\n`,
       expected: 1,
     },
+    // A name the guard must not trust as const: a nested `const v` at column 0 next to
+    // the real top-level `let v`. Skipping the guard here would bring the bug back.
+    "let export shadowed by a nested const": {
+      "dep.mjs": `let v;\nfunction inner() {\nconst v = 0;\nreturn v;\n}\nexport { v, inner };\nexport const set = () => { v = "late"; };\n`,
+      "entry.mjs": `import { v, set } from './dep.mjs';\nset();\nexport const result = v;\n`,
+      expected: "late",
+    },
   };
   for (const [label, { expected, ...files }] of Object.entries(cases)) {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "vv-late-binding-")));
@@ -256,8 +263,11 @@ console.log("\n== [esm] export assigned after link → guard + live-binding retr
         process,
         nodeModules: { has: () => false, require: () => ({}), internalBinding: () => ({}) },
       });
-      const entry = sys.makeRequire(root)(path.join(root, "entry.mjs"));
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      const entryFile = path.join(root, "entry.mjs");
+      const entry = sys.makeRequire(root)(entryFile);
+      // A top-level-await importer settles later; await it so a failure is a FAIL here,
+      // not an unhandled rejection that ends the whole spike.
+      await sys.cache[entryFile]?.evaluating;
       result = entry.result;
     } catch (e) {
       threw = e.message;
@@ -266,6 +276,46 @@ console.log("\n== [esm] export assigned after link → guard + live-binding retr
     }
     check(`${label}: the importer reads ${JSON.stringify(expected)}`, !threw && result === expected);
     if (threw) console.log("       threw: " + threw);
+  }
+  // An export that is `undefined` for good must not send its importer down the live
+  // (`with`, sloppy-mode) path: isomorphic code does `export const win = typeof window …
+  // : undefined`, and that path made an imported call in a hot loop ~100x slower. The
+  // observable: assigning to an import throws on the eager path (the snapshot is a
+  // `const`), while the live path's getter-only binding ignores it in sloppy `with`.
+  {
+    const consts = {
+      "export const": `export const maybe = typeof window !== "undefined" ? window : undefined;\n`,
+      "export list of a const": `const maybe = undefined;\nexport { maybe };\n`,
+      "default export of a const": `const maybe = undefined;\nexport { maybe as default };\n`,
+    };
+    for (const [label, dep] of Object.entries(consts)) {
+      const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "vv-late-binding-")));
+      let eager, value = "unset", threw = "";
+      try {
+        fs.writeFileSync(path.join(root, "dep.mjs"), dep);
+        const imp = label.startsWith("default") ? "maybe" : "{ maybe }";
+        fs.writeFileSync(
+          path.join(root, "entry.mjs"),
+          `import ${imp} from './dep.mjs';\nexport const value = maybe;\nlet eager = false;\ntry { maybe = 1; } catch { eager = true; }\nexport { eager };\n`,
+        );
+        const sys = createModuleSystem({
+          fs,
+          path,
+          builtins: {},
+          process,
+          nodeModules: { has: () => false, require: () => ({}), internalBinding: () => ({}) },
+        });
+        const entry = sys.makeRequire(root)(path.join(root, "entry.mjs"));
+        eager = entry.eager;
+        value = entry.value;
+      } catch (e) {
+        threw = e.message;
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+      check(`${label} that stays undefined: the importer keeps the eager path`, !threw && eager === true && value === undefined);
+      if (threw) console.log("       threw: " + threw);
+    }
   }
   const importer = `import { ready } from './dep.mjs';\nexport const result = ready;\n`;
   check("the guard is in the prelude when the caller asks for it", /lateBinding/.test(transpileEsm(importer, "/entry.mjs", { lateBindingGuard: true })));

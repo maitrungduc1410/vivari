@@ -503,6 +503,30 @@ function scanExportEdits(src, isFrom) {
   return edits;
 }
 
+// Whether a local this module exports is certainly a top-level `const`. A const can
+// never be reassigned, and reading it before its declaration throws (TDZ) rather than
+// returning `undefined`, so an importer that reads `undefined` from it is reading the
+// final value. transpileEsm marks such export getters so the lateBindingGuard does not
+// send every importer of `export const x = typeof window … : undefined` (common in
+// isomorphic code) down the slow `with` path for a value that will never change.
+// Conservative by design: a miss only costs that importer the live retry; a false hit
+// would bring back the stale `undefined` the guard exists for, so any other
+// let/var/function/class declaration of the name, anywhere, disqualifies it.
+// One pass over the source, run lazily (only when the module exports a local).
+const CONST_DECL = /(?:^|[^\w$.])export\s+const\s+([\w$]+)\s*=|(?:^|\n)const\s+([\w$]+)\s*=/g;
+const OTHER_DECL = /(?:^|[^\w$.])(?:let|var|function\s*\*?|class)\s+([\w$]+)/g;
+function topLevelConsts(source) {
+  const consts = new Set();
+  for (const m of source.matchAll(CONST_DECL)) consts.add(m[1] || m[2]);
+  if (consts.size) for (const m of source.matchAll(OTHER_DECL)) consts.delete(m[1]);
+  return consts;
+}
+// An export getter for `local`; a certain const carries `__ocConst` for the guard.
+function exportGetterFn(consts, local) {
+  const fn = "function(){return " + local + ";}";
+  return consts().has(local) ? "Object.defineProperty(" + fn + ",'__ocConst',{value:true})" : fn;
+}
+
 function applyEdits(src, edits) {
   edits.sort((a, b) => a.start - b.start);
   let out = "";
@@ -631,6 +655,8 @@ export function transpileEsm(source, filename, { lateBindingGuard = false } = {}
   const namedImports = new Map(); // local -> { m, imported }
   const deferredNamedConsts = []; // { local, m, imported } — emitted only if used in body
   const lateBindings = []; // source of a test per snapshot: read `undefined`, yet the module has the name
+  let constSet = null;
+  const consts = () => constSet || (constSet = topLevelConsts(source));
   let tmp = 0;
   const uniq = () => "__oc_m" + tmp++;
 
@@ -696,7 +722,7 @@ export function transpileEsm(source, filename, { lateBindingGuard = false } = {}
         prelude.push("const " + m + "=__oc_require(" + JSON.stringify(spec) + ");");
         if (c.default) {
           prelude.push("const " + c.default + "=__oc_def(" + m + ");");
-          lateBindings.push("(" + c.default + "===void 0&&'default' in Object(" + m + "))");
+          lateBindings.push("(" + c.default + "===void 0&&'default' in Object(" + m + ")&&!__oc_cst(" + m + ",'default'))");
         }
         if (c.namespace) prelude.push("const " + c.namespace + "=__oc_ns(" + m + ");");
         for (const { imported, local } of c.named) {
@@ -753,12 +779,16 @@ export function transpileEsm(source, filename, { lateBindingGuard = false } = {}
     for (const nc of deferredNamedConsts) {
       if (usedInBody(nc.local)) {
         prelude.push("const " + nc.local + "=" + nc.m + "[" + JSON.stringify(nc.imported) + "];");
-        lateBindings.push("(" + nc.local + "===void 0&&" + JSON.stringify(nc.imported) + " in Object(" + nc.m + "))");
+        lateBindings.push(
+          "(" + nc.local + "===void 0&&" + JSON.stringify(nc.imported) + " in Object(" + nc.m + ")&&!__oc_cst(" +
+            nc.m + "," + JSON.stringify(nc.imported) + "))",
+        );
       }
     }
   }
   if (lateBindingGuard && lateBindings.length) {
     prelude.push(
+      "var __oc_cst=function(m,k){var d=Object.getOwnPropertyDescriptor(Object(m),k);return !!(d&&d.get&&d.get.__ocConst);};" +
       "if(" + lateBindings.join("||") + "){__oc_module.lateBinding=true;" +
       "throw new ReferenceError(\"an imported binding is not defined yet\");}"
     );
@@ -789,8 +819,8 @@ export function transpileEsm(source, filename, { lateBindingGuard = false } = {}
           );
         } else {
           exportGetters.push(
-            "Object.defineProperty(__oc_exports,'default',{enumerable:true,configurable:true,get:function(){return " +
-              ex.ln + ";}});",
+            "Object.defineProperty(__oc_exports,'default',{enumerable:true,configurable:true,get:" +
+              exportGetterFn(consts, ex.ln) + "});",
           );
         }
       }
@@ -810,7 +840,7 @@ export function transpileEsm(source, filename, { lateBindingGuard = false } = {}
     }
     exportGetters.push(
       "Object.defineProperty(__oc_exports," + JSON.stringify(ex.n) +
-      ",{enumerable:true,configurable:true,get:function(){return " + local + ";}});",
+      ",{enumerable:true,configurable:true,get:" + exportGetterFn(consts, local) + "});",
     );
   }
   const metaPath = fileMetaPath(filename);

@@ -793,6 +793,8 @@ export function createModuleSystem({ fs, path, builtins, process, globals, nodeM
         }
         return ret;
       } catch (e) {
+        // The flag only carries the guard's verdict to this catch; it is not module state.
+        delete module.lateBinding;
         if (
           esmSource != null &&
           e instanceof ReferenceError &&

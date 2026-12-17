@@ -4053,6 +4053,14 @@ Transpiled ESM marks its exports object `__esModule`, for the CommonJS side, and
 
 Gate: three checks in `verify-node.mjs`'s ESM block, with expectations taken from real Node; the two namespace checks fail without the fix.
 
+### An import sees a value its module assigns after linking (#109 and follow-up)
+
+Servers bundled with Rolldown export names that an `init()` call fills in later (`var E, init = () => { E = … }; export { E as isSymbol, init }`). The eager snapshot kept `undefined`, so startup died on `TypeError: undefined is not a function`. #109 added a guard to the prelude: a snapshot that reads `undefined` while the module has the name throws, and the loader's existing retry compiles the importer with live bindings. Measured on the net spikes, it also fixed Svelte's compiler, which on master read `warning_filter` as `undefined` and pushed warnings into a stale array.
+
+The follow-up keeps a `const` export out of it. Isomorphic code does `export const win = typeof window !== "undefined" ? window : undefined`, and every importer of such a name was being moved to the `with` path, where an imported call in a hot loop ran about 100 times slower. A const cannot change and throws before its declaration, so `undefined` from it is final; the exporter marks those getters and the guard skips them. The follow-up also clears the guard's flag after the retry and makes the top-level-await case report a failure instead of ending the spike. Details in AGENTS.md (ESM ↔ CJS interop).
+
+Gate: `spike-esm.mjs` section 4b. The three const cases fail with the marker removed, and the shadowed-`let` case fails if any other declaration of the name no longer disqualifies it.
+
 ### Follow-ups to the mirror lane, the SSR eval seam and the preview Origin
 
 Review of the merged changes found four things, each now gated and each gate checked red against the code it fixes.
