@@ -2,6 +2,14 @@
 
 From 1.1.0 on, entries are generated from [changesets](https://github.com/changesets/changesets). `@vivari/core` and `@vivari/react` are released together under the same version.
 
+## 1.14.1
+
+### Patch Changes
+
+- [`daddfcb`](https://github.com/maitrungduc1410/vivari/commit/daddfcbf066894b981dec3dccda66684e71c234c) Thanks [@maitrungduc1410](https://github.com/maitrungduc1410)! - A module that imports a `const` export whose value is `undefined` (for example `export const win = typeof window !== "undefined" ? window : undefined`) no longer runs on the slow live-binding path. Since the previous fix it did, and calls inside it could be about 100 times slower.
+
+- [#109](https://github.com/maitrungduc1410/vivari/pull/109) [`55b3c96`](https://github.com/maitrungduc1410/vivari/commit/55b3c96573685ded94f13e0963f545c9bc1dc5d9) Thanks [@onmax](https://github.com/onmax)! - An import now sees a value that its module assigns after the importer has linked. Servers bundled with Rolldown export names that an `init()` call fills in later, and crashed at startup with `TypeError: undefined is not a function`.
+
 ## 1.14.0
 
 ### Minor Changes
