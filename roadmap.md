@@ -4071,3 +4071,7 @@ Review of the merged changes found four things, each now gated and each gate che
 - **The preview `Origin` rule has a headless gate** (case 15 of `spike-sw-routing.mjs`), where the entry above said none was possible: the real `servePreview` runs under `vm` with only the kernel sink stubbed.
 
 Still open on the lane, left as design choices rather than bugs: package-manager cache paths go through the lane like project paths (that is where its install speed-up comes from, and it is also why a page-hide flush can wait on cache bodies the lane already took), and the journal has no per-record checksum, so a torn tail is detected by framing alone.
+
+## The SDK's `OutputStream` typechecks with Node 26's types (issue #8)
+
+`OutputStream` re-declared `[Symbol.asyncIterator]()` as returning `AsyncIterableIterator<string>`, which stops being a valid override once `@types/node` 26 provides the global `ReadableStream`: Node's `ReadableStreamAsyncIterator` also requires `Symbol.asyncDispose`. The interface now inherits the iterator, and the Safari fallback is installed through the narrower shape it implements, so it needs no runtime `Symbol.asyncDispose`. The SDK's own build uses `types: []` and could not see this; the source typechecks with both `@types/node` 22.20.8 and 26.6.12 under TypeScript 6.0.2 and 7.0.2.
