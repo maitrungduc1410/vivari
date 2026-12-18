@@ -24,6 +24,10 @@ const EXIT_TORN_DOWN = -1;
 export interface OutputStream extends ReadableStream<string> {
   /** Drain the stream and concatenate it. Resolves when the process closes it. */
   text(): Promise<string>;
+}
+
+/** The iterator shape the Safari fallback below installs on a stream. */
+interface FallbackAsyncIterable {
   [Symbol.asyncIterator](): AsyncIterableIterator<string>;
 }
 
@@ -32,7 +36,11 @@ function asOutputStream(stream: ReadableStream<string>): OutputStream {
   const out = stream as OutputStream;
   // Chrome and Node ship async iteration on ReadableStream; Safari does not yet.
   if (typeof out[Symbol.asyncIterator] !== "function") {
-    out[Symbol.asyncIterator] = function (): AsyncIterableIterator<string> {
+    // The global ReadableStream comes from the DOM or from @types/node depending
+    // on the consumer's lib and types, and the two iterator types disagree (Node
+    // 26's also requires Symbol.asyncDispose). Install the fallback through the
+    // narrower shape it actually implements rather than either inherited one.
+    (out as unknown as FallbackAsyncIterable)[Symbol.asyncIterator] = function (): AsyncIterableIterator<string> {
       const reader = out.getReader();
       const iterator: AsyncIterableIterator<string> = {
         async next() {
