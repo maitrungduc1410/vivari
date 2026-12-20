@@ -2,6 +2,12 @@
 
 From 1.1.0 on, entries are generated from [changesets](https://github.com/changesets/changesets). `@vivari/core` and `@vivari/react` are released together under the same version.
 
+## 1.14.2
+
+### Patch Changes
+
+- [#111](https://github.com/maitrungduc1410/vivari/pull/111) [`2f24ba1`](https://github.com/maitrungduc1410/vivari/commit/2f24ba18fc93561e372a600f5e26a16af49cee3e) Thanks [@kele23](https://github.com/kele23)! - The SDK's types now compile in a program that loads `@types/node` 26, and `for await (const chunk of proc.output)` still compiles on TypeScript 5.x. `OutputStream` is now an intersection, `ReadableStream<string> & { text(); [Symbol.asyncIterator]() }`, instead of an interface extending `ReadableStream`: as an interface, redeclaring the iterator conflicts with Node 26's `ReadableStreamAsyncIterator` (TS2430), and leaving it out drops iteration on TypeScript 5.x without the `DOM.AsyncIterable` lib (TS2504). The type's name and use are unchanged.
+
 ## 1.14.1
 
 ### Patch Changes
