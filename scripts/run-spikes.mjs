@@ -503,6 +503,11 @@ const SPIKES = [
   // dependencies, which the spike asserts rather than assumes.
   { name: "bun-templates", file: "spike-bun-templates.mjs", net: false, needsWasm: true, timeout: 180000 },
   // --- network: graduated templates gated here -------------------------------
+  // The SDK's public types in a CONSUMER program: TypeScript 5.9 / 6.0 / 7, with and
+  // without @types/node 26, with and without the async-iterable DOM lib. The SDK's
+  // own typecheck sees one environment; OutputStream broke in two others (#111).
+  // Net only because it installs the compilers with the host's npm.
+  { name: "sdk-consumer-types", file: "spike-sdk-consumer-types.mjs", net: true, timeout: 300000 },
   { name: "koa", file: "spike-koa.mjs", net: true },
   { name: "hono", file: "spike-hono.mjs", net: true },
   // The S3 template. Installs the AWS SDK (net), then talks to an in-VM S3 that

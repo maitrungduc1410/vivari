@@ -21,10 +21,19 @@ const EXIT_TORN_DOWN = -1;
  *   for await (const chunk of proc.output) term.write(chunk);
  *   const log = await proc.stderr.text();
  */
-export interface OutputStream extends ReadableStream<string> {
+//
+// An intersection, not an interface that extends ReadableStream: the global
+// ReadableStream is the DOM's or @types/node's depending on the consumer, and the
+// two declare incompatible iterators (Node 26's also requires Symbol.asyncDispose),
+// so no single override is valid against both (TS2430). Dropping the iterator from
+// the type is no answer either: TypeScript 5.x gives ReadableStream no iterator
+// without the DOM.AsyncIterable lib, and `for await` over the stream then fails
+// (TS2504). An intersection keeps the iterator without checking it as an override.
+export type OutputStream = ReadableStream<string> & {
   /** Drain the stream and concatenate it. Resolves when the process closes it. */
   text(): Promise<string>;
-}
+  [Symbol.asyncIterator](): AsyncIterator<string>;
+};
 
 /** The iterator shape the Safari fallback below installs on a stream. */
 interface FallbackAsyncIterable {
